@@ -247,7 +247,7 @@ var linkFile = os.Link
 func publishNoReplace(temp, final string) error {
 	err := linkFile(temp, final)
 	if errors.Is(err, fs.ErrExist) {
-		return fmt.Errorf("backup %s already exists; choose a new file", final)
+		return fmt.Errorf("%s already exists; choose a new file", final)
 	}
 	if err != nil {
 		// No hard links here (FAT/exFAT, some network shares). Copy into a file
@@ -268,21 +268,21 @@ func publishNoReplace(temp, final string) error {
 func copyNoReplace(temp, final string) error {
 	source, err := os.Open(temp)
 	if err != nil {
-		return fmt.Errorf("publish catalog backup: %w", err)
+		return fmt.Errorf("publish %s: %w", final, err)
 	}
 	defer source.Close()
 	target, err := os.OpenFile(final, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if errors.Is(err, fs.ErrExist) {
-		return fmt.Errorf("backup %s already exists; choose a new file", final)
+		return fmt.Errorf("%s already exists; choose a new file", final)
 	}
 	if err != nil {
-		return fmt.Errorf("publish catalog backup: %w", err)
+		return fmt.Errorf("publish %s: %w", final, err)
 	}
 	_, err = io.Copy(target, source)
 	if err = errors.Join(err, target.Sync(), target.Close()); err != nil {
 		// O_EXCL succeeded, so this partial file is ours.
 		_ = os.Remove(final)
-		return fmt.Errorf("publish catalog backup: %w", err)
+		return fmt.Errorf("publish %s: %w", final, err)
 	}
 	return nil
 }

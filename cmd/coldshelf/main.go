@@ -78,6 +78,8 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return labelCommand(args[1:], stdout, stderr)
 	case "export":
 		return exportCommand(args[1:], stdout, stderr)
+	case "manifest":
+		return manifestCommand(args[1:], stdout, stderr)
 	case "backup":
 		return backupCommand(args[1:], stdout, stderr)
 	case "import-efu":
@@ -132,6 +134,7 @@ Usage:
   coldshelf errors DRIVE [--snapshot N] [--limit N] [--json]
   coldshelf label DRIVE [--out label.svg]
   coldshelf export [--format json|csv] [--out FILE]
+  coldshelf manifest DRIVE [--snapshot ID] [--out FILE] [--allow-unhashed]
   coldshelf backup --out FILE [--json]
   coldshelf import-efu FILE --name NAME [--strip-prefix PATH]
   coldshelf import-catalog FILE [--dry-run] [--rename-conflicts] [--trust-full-hashes]

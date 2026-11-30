@@ -31,6 +31,7 @@ ColdShelf is one executable with an embedded local web interface. There is no se
 - **Merge catalogs from another computer.** Import every complete snapshot while preserving stable drive IDs, with a [dry-run and explicit conflict policy](docs/CATALOG_IMPORT.md).
 - **Catch silent corruption.** `coldshelf verify` re-reads a drive against its full SHA-256 reference and reports corrupt, modified, missing and unreadable files, without ever writing to the drive. See [VERIFY.md](docs/VERIFY.md).
 - **Keep read errors, not just a count.** Every path that could not be read during a scan is stored with the failing operation (`coldshelf errors`).
+- **Check a drive without ColdShelf.** `coldshelf manifest` writes a drive's hashes as a `sha256sum -c` manifest. See [MANIFEST.md](docs/MANIFEST.md).
 - **Back up the catalog itself.** `coldshelf backup` writes a verified, consistent copy of the live catalog. See [RECOVERY.md](docs/RECOVERY.md).
 - **Leave whenever you want.** Export the latest catalog as readable JSON or CSV.
 
@@ -99,6 +100,7 @@ coldshelf diff DRIVE --from SNAPSHOT --to SNAPSHOT [--json]
 coldshelf errors DRIVE [--snapshot N] [--limit N] [--json]
 coldshelf label DRIVE [--out label.svg]
 coldshelf export [--format json|csv] [--out FILE]
+coldshelf manifest DRIVE [--snapshot ID] [--out FILE] [--allow-unhashed]
 coldshelf backup --out FILE [--json]
 coldshelf import-efu FILE --name NAME [--strip-prefix PATH]
 coldshelf import-catalog FILE [--dry-run] [--rename-conflicts] [--trust-full-hashes]
