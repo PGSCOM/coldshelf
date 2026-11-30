@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"modernc.org/sqlite"
+	sqlite3 "modernc.org/sqlite/lib"
 )
 
 const (
@@ -374,23 +375,54 @@ var catalogSchemaStatements = []string{
 		END`,
 }
 
+// migrate brings the schema up to date, then recovers stale scans on a
+// best-effort basis. A current schema needs no write lock, so Open works while
+// another connection holds a scan's long write transaction.
 func (c *Catalog) migrate(ctx context.Context) error {
-
-	tx, err := c.db.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("begin migration: %w", err)
-	}
-	defer tx.Rollback()
-	if err := migrateCatalogTx(ctx, tx); err != nil {
+	if err := c.inTx(ctx, "migration", migrateSchemaTx); err != nil {
 		return err
 	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit migration: %w", err)
+	// ponytail: a busy catalog skips stale-scan recovery and the next Open
+	// retries; a process lock (P6) would make recovery independent of timing.
+	if err := c.inTx(ctx, "scan recovery", recoverInterruptedScansTx); err != nil && !isBusy(err) {
+		return err
 	}
 	return nil
 }
 
+func (c *Catalog) inTx(ctx context.Context, what string, fn func(context.Context, *sql.Tx) error) error {
+	tx, err := c.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin %s: %w", what, err)
+	}
+	defer tx.Rollback()
+	if err := fn(ctx, tx); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit %s: %w", what, err)
+	}
+	return nil
+}
+
+func isBusy(err error) bool {
+	var sqliteErr *sqlite.Error
+	return errors.As(err, &sqliteErr) && sqliteErr.Code()&0xff == sqlite3.SQLITE_BUSY
+}
+
+// migrateCatalogTx migrates the schema and recovers stale scans inside the
+// caller's write transaction (ImportCatalog).
 func migrateCatalogTx(ctx context.Context, tx *sql.Tx) error {
+	if err := migrateSchemaTx(ctx, tx); err != nil {
+		return err
+	}
+	return recoverInterruptedScansTx(ctx, tx)
+}
+
+// migrateSchemaTx writes only when the schema is missing or older: CREATE ...
+// IF NOT EXISTS on existing objects does not take the write lock, and
+// schema_version is rewritten only when it differs.
+func migrateSchemaTx(ctx context.Context, tx *sql.Tx) error {
 	if _, err := tx.ExecContext(ctx, catalogSchemaStatements[0]); err != nil {
 		return fmt.Errorf("create metadata table: %w", err)
 	}
@@ -414,15 +446,33 @@ func migrateCatalogTx(ctx context.Context, tx *sql.Tx) error {
 			return fmt.Errorf("migrate catalog: %w", err)
 		}
 	}
+	if currentVersion == databaseSchemaVersion {
+		return nil
+	}
 	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO metadata(key, value) VALUES('schema_version', ?)
 		 ON CONFLICT(key) DO UPDATE SET value=excluded.value`, fmt.Sprint(databaseSchemaVersion)); err != nil {
 		return fmt.Errorf("record schema version: %w", err)
 	}
+	return nil
+}
+
+// recoverInterruptedScansTx marks scans left 'scanning' for over 24h as failed.
+// It writes, and so takes the write lock, only when such a scan exists.
+func recoverInterruptedScansTx(ctx context.Context, tx *sql.Tx) error {
 	now := time.Now().Unix()
+	cutoff := now - int64((24*time.Hour)/time.Second)
+	var stale bool
+	if err := tx.QueryRowContext(ctx,
+		`SELECT EXISTS(SELECT 1 FROM snapshots WHERE status='scanning' AND started_at < ?)`, cutoff).Scan(&stale); err != nil {
+		return fmt.Errorf("find interrupted scans: %w", err)
+	}
+	if !stale {
+		return nil
+	}
 	if _, err := tx.ExecContext(ctx,
 		`UPDATE snapshots SET status='failed', completed_at=?, failure='scan interrupted before completion'
-		 WHERE status='scanning' AND started_at < ?`, now, now-int64((24*time.Hour)/time.Second)); err != nil {
+		 WHERE status='scanning' AND started_at < ?`, now, cutoff); err != nil {
 		return fmt.Errorf("recover interrupted scans: %w", err)
 	}
 	return nil
