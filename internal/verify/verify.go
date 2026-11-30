@@ -1,0 +1,419 @@
+// Package verify re-reads a mounted drive and compares every fully hashed file
+// with its reference snapshot (bit-rot scrubbing). It detects; it never
+// repairs, never writes to the drive, and never rewrites reference hashes.
+package verify
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/CAOShurong/coldshelf/internal/catalog"
+	"github.com/CAOShurong/coldshelf/internal/scanner"
+)
+
+var (
+	// ErrRefused reports that verification did not start; no run was created
+	// or changed.
+	ErrRefused = errors.New("verification refused")
+	// ErrRootUnavailable reports that the mount disappeared or was replaced
+	// while verifying (for example, the drive was unplugged).
+	ErrRootUnavailable = errors.New("drive root unavailable")
+)
+
+// osArtefacts are top-level names that operating systems create on almost any
+// volume; their presence says nothing about which drive is mounted.
+var osArtefacts = map[string]bool{
+	"lost+found": true, "system volume information": true, "$recycle.bin": true, "recycler": true,
+	".trash": true, ".trashes": true, ".spotlight-v100": true, ".fseventsd": true,
+	".ds_store": true, "desktop.ini": true, "thumbs.db": true,
+}
+
+func isOSArtefact(name string) bool {
+	name = strings.ToLower(name)
+	return osArtefacts[name] || strings.HasPrefix(name, ".trash-")
+}
+
+// Never open these: a FIFO blocks open(2) forever and devices can be endless.
+// Not IsRegular: Windows reports some data files (compressed, cloud
+// placeholders) as ModeIrregular, and those must still be verified.
+const blockingTypes = os.ModeNamedPipe | os.ModeSocket | os.ModeDevice | os.ModeCharDevice
+
+// Progress reports the files and bytes processed by this invocation.
+type Progress struct {
+	Path  string
+	Files int64
+	Bytes int64
+}
+
+type Options struct {
+	Mount  string
+	Resume bool
+	// Progress is committed every BatchFiles files or BatchEvery, whichever
+	// comes first; zero means 256 files and 2 seconds.
+	BatchFiles int
+	BatchEvery time.Duration
+	// OnFile, when set, is called after every processed file.
+	OnFile func(Progress)
+}
+
+type verifier struct {
+	catalog  *catalog.Catalog
+	options  Options
+	mount    string
+	rootInfo os.FileInfo
+	root     *os.Root
+	run      catalog.VerifyRun // last committed state
+	pending  catalog.VerifyCounts
+	results  []catalog.VerifyResult
+	files    int
+	lastPath string
+	saved    time.Time
+	progress Progress
+}
+
+// Run verifies a drive. Without Resume it starts a new run against the drive's
+// latest complete snapshot; with Resume it continues the drive's latest run,
+// if it is running or interrupted, from its last committed path, against that
+// run's own reference snapshot. The returned run is the last committed state. Run
+// returns nil only when the run completed; a completed run can still contain
+// problems (see VerifyCounts.Problems).
+func Run(ctx context.Context, c *catalog.Catalog, driveID string, options Options) (catalog.VerifyRun, error) {
+	if options.BatchFiles <= 0 {
+		options.BatchFiles = 256
+	}
+	if options.BatchEvery <= 0 {
+		options.BatchEvery = 2 * time.Second
+	}
+	drive, err := c.GetDrive(ctx, driveID)
+	if err != nil {
+		return catalog.VerifyRun{}, err
+	}
+	mount, err := filepath.Abs(options.Mount)
+	if err != nil {
+		return catalog.VerifyRun{}, fmt.Errorf("%w: resolve mount: %w", ErrRefused, err)
+	}
+	rootInfo, err := os.Stat(mount)
+	if err != nil {
+		return catalog.VerifyRun{}, fmt.Errorf("%w: open mount: %w", ErrRefused, err)
+	}
+	if !rootInfo.IsDir() {
+		return catalog.VerifyRun{}, fmt.Errorf("%w: %s is not a directory or mounted volume", ErrRefused, mount)
+	}
+	// Windows loads file IDs lazily; load the root's now so a directory later
+	// mounted at the same path cannot match it.
+	os.SameFile(rootInfo, rootInfo)
+	// os.Root confines every lookup to the mount: a catalog path or a symlink
+	// on the drive can never make verify read outside it.
+	root, err := os.OpenRoot(mount)
+	if err != nil {
+		return catalog.VerifyRun{}, fmt.Errorf("%w: open mount: %w", ErrRefused, err)
+	}
+	defer root.Close()
+
+	var run catalog.VerifyRun
+	if options.Resume {
+		if run, err = c.ResumableVerifyRun(ctx, drive.ID); err != nil {
+			return catalog.VerifyRun{}, fmt.Errorf("%w: %w", ErrRefused, err)
+		}
+	} else {
+		if drive.LatestSnapshotID == nil {
+			return catalog.VerifyRun{}, fmt.Errorf("%w: drive %s has no complete snapshot; scan it with --hash full first", ErrRefused, drive.Name)
+		}
+		run.SnapshotID = *drive.LatestSnapshotID
+	}
+	if hashed, err := c.HasFullHashes(ctx, run.SnapshotID); err != nil {
+		return catalog.VerifyRun{}, err
+	} else if !hashed {
+		return catalog.VerifyRun{}, fmt.Errorf("%w: snapshot %d of drive %s has no full SHA-256 hashes, so nothing can be verified; rescan it with --hash full, or import it with --trust-full-hashes",
+			ErrRefused, run.SnapshotID, drive.Name)
+	}
+	if err := looksLikeDrive(ctx, c, root, run.SnapshotID, drive.Name, mount); err != nil {
+		return catalog.VerifyRun{}, err
+	}
+	if options.Resume {
+		if err := c.ResumeVerifyRun(ctx, run.ID, mount); err != nil {
+			return catalog.VerifyRun{}, fmt.Errorf("%w: %w", ErrRefused, err)
+		}
+		run.Status, run.MountPath, run.Failure = "running", mount, ""
+	} else if run, err = c.StartVerifyRun(ctx, drive.ID, run.SnapshotID, mount); err != nil {
+		return catalog.VerifyRun{}, err
+	}
+	v := &verifier{catalog: c, options: options, mount: mount, rootInfo: rootInfo, root: root,
+		run: run, lastPath: run.LastPath, saved: time.Now()}
+	return v.loop(ctx)
+}
+
+// looksLikeDrive refuses, before anything is read or recorded, a mount on
+// which fewer than half of the reference snapshot's top-level entries exist.
+// OS artefacts (lost+found, recycle bins, ...) exist on almost every volume, so
+// they only count when the snapshot has nothing else at the top level.
+func looksLikeDrive(ctx context.Context, c *catalog.Catalog, root *os.Root, snapshotID int64, driveName, mount string) error {
+	// ponytail: samples the first 1000 top-level entries; physical drive
+	// identity replaces this heuristic in phase 2.
+	entries, err := c.ListEntries(ctx, snapshotID, "", 1000, 0)
+	if err != nil {
+		return err
+	}
+	var expected, artefacts []string
+	for _, entry := range entries {
+		if isOSArtefact(entry.Name) {
+			artefacts = append(artefacts, entry.Path)
+		} else {
+			expected = append(expected, entry.Path)
+		}
+	}
+	if len(expected) == 0 {
+		expected = artefacts
+	}
+	var absent []string
+	for _, path := range expected {
+		name := filepath.FromSlash(path)
+		if !filepath.IsLocal(name) {
+			absent = append(absent, path)
+		} else if _, err := root.Lstat(name); err != nil {
+			absent = append(absent, path)
+		}
+	}
+	if len(expected) > 0 && 2*len(absent) <= len(expected) {
+		return nil
+	}
+	return fmt.Errorf("%w: %s does not look like drive %s: %d of its %d top-level entries are absent there (%s)",
+		ErrRefused, mount, driveName, len(absent), len(expected), strings.Join(absent[:min(len(absent), 5)], ", "))
+}
+
+func (v *verifier) loop(ctx context.Context) (catalog.VerifyRun, error) {
+	after := v.run.LastPath
+	for {
+		// The catalog read uses its own context: a cancellation is handled
+		// per file so that finished files are still committed.
+		page, err := v.catalog.VerifyFiles(context.Background(), v.run.SnapshotID, after, 256)
+		if err != nil {
+			return v.run, fmt.Errorf("%w; run %d keeps its last committed state, resume with --resume", err, v.run.ID)
+		}
+		if len(page) == 0 {
+			return v.finish("complete", nil)
+		}
+		for _, entry := range page {
+			if ctx.Err() != nil {
+				return v.finish("interrupted", ctx.Err())
+			}
+			result, counts, err := v.check(ctx, entry)
+			if err != nil {
+				if ctx.Err() != nil {
+					return v.finish("interrupted", ctx.Err())
+				}
+				return v.rootLost(err)
+			}
+			v.pending.Add(counts)
+			if result != nil {
+				v.results = append(v.results, *result)
+			}
+			v.files++
+			v.lastPath = entry.Path
+			v.progress.Path, v.progress.Files, v.progress.Bytes = entry.Path, v.progress.Files+1, v.progress.Bytes+counts.BytesRead
+			if v.options.OnFile != nil {
+				v.options.OnFile(v.progress)
+			}
+			if v.files >= v.options.BatchFiles || time.Since(v.saved) >= v.options.BatchEvery {
+				if err := v.save("running", ""); err != nil {
+					return v.run, err
+				}
+			}
+		}
+		after = page[len(page)-1].Path
+	}
+}
+
+// check classifies one reference file. It returns an error only when the
+// context was cancelled or the mount itself is gone; then the file does not
+// count.
+func (v *verifier) check(ctx context.Context, entry catalog.Entry) (*catalog.VerifyResult, catalog.VerifyCounts, error) {
+	var counts catalog.VerifyCounts
+	if !strings.HasPrefix(entry.Hash, "sha256:") {
+		counts.FilesUnhashed = 1 // cannot be verified; never read
+		return nil, counts, nil
+	}
+	result := &catalog.VerifyResult{Path: entry.Path, ExpectedHash: entry.Hash, ExpectedSize: entry.Size}
+	if !entry.ModifiedAt.IsZero() {
+		result.ExpectedMtime = entry.ModifiedAt.Unix()
+	}
+	// problem records a non-OK outcome. Missing and unreadable files are only
+	// trusted while the mount is intact: an unplugged drive makes every file
+	// look missing or unreadable.
+	problem := func(outcome, message string) (*catalog.VerifyResult, catalog.VerifyCounts, error) {
+		if outcome == "missing" || outcome == "unreadable" {
+			if err := v.checkRoot(); err != nil {
+				return nil, counts, err
+			}
+		}
+		result.Outcome, result.Message = outcome, message
+		switch outcome {
+		case "corrupt":
+			counts.FilesCorrupt = 1
+		case "modified":
+			counts.FilesModified = 1
+		case "missing":
+			counts.FilesMissing = 1
+		case "unreadable":
+			counts.FilesUnreadable = 1
+		}
+		return result, counts, nil
+	}
+
+	name := filepath.FromSlash(entry.Path)
+	if !filepath.IsLocal(name) {
+		return problem("unreadable", "catalog path is not inside the mount")
+	}
+	info, err := v.root.Lstat(name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return problem("missing", "")
+	}
+	if err != nil {
+		return problem("unreadable", err.Error())
+	}
+	size, mtime := info.Size(), info.ModTime().Unix()
+	result.ActualSize, result.ActualMtime = &size, &mtime
+	switch mode := info.Mode(); {
+	case mode.IsDir():
+		return problem("modified", "now a directory")
+	case mode&os.ModeSymlink != 0:
+		return problem("modified", "now a symbolic link")
+	case mode&blockingTypes != 0:
+		return problem("modified", "now a pipe, socket or device; not opened")
+	}
+	file, err := openReadOnly(v.root, name)
+	if err != nil {
+		return problem("unreadable", err.Error())
+	}
+	hash, read, err := scanner.FullHash(ctx, file)
+	file.Close()
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, counts, ctx.Err()
+		}
+		counts.BytesRead = read
+		return problem("unreadable", err.Error())
+	}
+	counts.BytesRead = read
+	result.ActualHash = hash
+	// The content decides. A changed size is an edit; the same size with a
+	// different hash is corruption only if the mtime did not move. The same
+	// size and hash is OK whatever the mtime: FAT and cross-OS copies shift
+	// mtimes by whole hours, and those must not bury real corruption.
+	switch {
+	case size != entry.Size:
+		return problem("modified", "")
+	case hash == entry.Hash:
+		counts.FilesOK = 1
+		return nil, counts, nil
+	case mtime == result.ExpectedMtime:
+		return problem("corrupt", "")
+	default:
+		return problem("modified", "")
+	}
+}
+
+// checkRoot verifies the mount is still the same, readable directory, both
+// by path and through the os.Root handle that every read goes through.
+func (v *verifier) checkRoot() error {
+	byPath, err := os.Stat(v.mount)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrRootUnavailable, err)
+	}
+	byHandle, err := v.root.Stat(".")
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrRootUnavailable, err)
+	}
+	if !os.SameFile(v.rootInfo, byPath) || !os.SameFile(v.rootInfo, byHandle) {
+		return fmt.Errorf("%w: %s now refers to a different directory", ErrRootUnavailable, v.mount)
+	}
+	for _, open := range []func() (*os.File, error){
+		func() (*os.File, error) { return os.Open(v.mount) },
+		func() (*os.File, error) { return v.root.Open(".") },
+	} {
+		dir, err := open()
+		if err != nil {
+			return fmt.Errorf("%w: %w", ErrRootUnavailable, err)
+		}
+		_, err = dir.ReadDir(1)
+		dir.Close()
+		if err != nil && !errors.Is(err, io.EOF) {
+			return fmt.Errorf("%w: %w", ErrRootUnavailable, err)
+		}
+	}
+	return nil
+}
+
+// save commits the pending batch with the given status in one transaction.
+// The mount is checked first: results gathered while it vanished are never
+// recorded. If the commit fails (for example, a scan holds the catalog's
+// write lock), the run keeps its last committed state and can be resumed.
+func (v *verifier) save(status, failure string) error {
+	if err := v.checkRoot(); err != nil {
+		_, lostErr := v.rootLost(err)
+		return lostErr
+	}
+	next := v.run
+	next.VerifyCounts.Add(v.pending)
+	next.LastPath, next.Status, next.Failure = v.lastPath, status, failure
+	stamp(&next)
+	if err := v.catalog.SaveVerifyProgress(context.Background(), next, v.results); err != nil {
+		return v.saveError(err)
+	}
+	v.run = next
+	v.pending, v.results, v.files, v.saved = catalog.VerifyCounts{}, nil, 0, time.Now()
+	return nil
+}
+
+func (v *verifier) saveError(err error) error {
+	if errors.Is(err, catalog.ErrVerifyRunNotRunning) {
+		return fmt.Errorf("run %d was finished or replaced by another verify process; this process stopped without changing it", v.run.ID)
+	}
+	return fmt.Errorf("%w; run %d keeps its last committed state, resume with --resume", err, v.run.ID)
+}
+
+// rootLost discards the uncommitted batch, whose missing or unreadable
+// results may only reflect the lost mount, and marks the run interrupted:
+// every committed batch is still valid, so the run resumes once the drive is
+// back (the mount check runs again before resuming).
+func (v *verifier) rootLost(cause error) (catalog.VerifyRun, error) {
+	stopped := v.run
+	stopped.Status, stopped.Failure = "interrupted", cause.Error()
+	stamp(&stopped)
+	if err := v.catalog.SaveVerifyProgress(context.Background(), stopped, nil); err != nil {
+		return v.run, errors.Join(cause, v.saveError(err))
+	}
+	v.run = stopped
+	return v.run, fmt.Errorf("verification interrupted (%w); reconnect the drive and resume with --resume", cause)
+}
+
+// stamp sets the timestamps a save records; only complete is final.
+func stamp(run *catalog.VerifyRun) {
+	run.UpdatedAt = time.Now().UTC().Truncate(time.Second)
+	if run.Status == "complete" {
+		run.CompletedAt = run.UpdatedAt
+	}
+}
+
+// finish commits the last batch as complete, or as interrupted after a
+// cancellation, keeping every fully processed file.
+func (v *verifier) finish(status string, cause error) (catalog.VerifyRun, error) {
+	failure := ""
+	if cause != nil {
+		failure = cause.Error()
+	}
+	if err := v.save(status, failure); err != nil {
+		return v.run, err
+	}
+	if status == "interrupted" {
+		return v.run, fmt.Errorf("verification interrupted (%w); resume with --resume", cause)
+	}
+	return v.run, nil
+}

@@ -44,6 +44,8 @@ func New(c *catalog.Catalog, version string) (*Server, error) {
 	mux.HandleFunc("GET /api/drives/{id}/entries", s.entries)
 	mux.HandleFunc("GET /api/drives/{id}/snapshots", s.snapshots)
 	mux.HandleFunc("GET /api/snapshots/{id}/errors", s.snapshotErrors)
+	mux.HandleFunc("GET /api/drives/{id}/verifications", s.verifications)
+	mux.HandleFunc("GET /api/verifications/{id}/results", s.verificationResults)
 	mux.HandleFunc("GET /api/drives/{id}/diff", s.diff)
 	mux.HandleFunc("GET /api/drives/{id}/label.svg", s.driveLabel)
 	mux.HandleFunc("GET /api/search", s.search)
@@ -165,6 +167,26 @@ func (s *Server) snapshotErrors(w http.ResponseWriter, r *http.Request) {
 	}
 	value, err := s.catalog.SnapshotErrors(r.Context(), id, queryInt(r, "limit", 200))
 	respond(w, value, err)
+}
+
+func (s *Server) verifications(w http.ResponseWriter, r *http.Request) {
+	value, err := s.catalog.ListVerifyRuns(r.Context(), r.PathValue("id"), queryInt(r, "limit", 20))
+	respond(w, value, err)
+}
+
+func (s *Server) verificationResults(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, errors.New("verification id must be an integer"))
+		return
+	}
+	run, err := s.catalog.GetVerifyRun(r.Context(), id)
+	if err != nil {
+		respond(w, nil, err)
+		return
+	}
+	results, total, err := s.catalog.VerifyResults(r.Context(), id, queryInt(r, "limit", 200))
+	respond(w, map[string]any{"run": run, "total": total, "results": results}, err)
 }
 
 func (s *Server) diff(w http.ResponseWriter, r *http.Request) {

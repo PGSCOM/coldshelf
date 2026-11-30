@@ -23,6 +23,7 @@ import (
 	"github.com/CAOShurong/coldshelf/internal/label"
 	"github.com/CAOShurong/coldshelf/internal/scanner"
 	"github.com/CAOShurong/coldshelf/internal/server"
+	"github.com/CAOShurong/coldshelf/internal/verify"
 )
 
 var (
@@ -34,7 +35,25 @@ var (
 func main() {
 	if err := run(os.Args[1:], os.Stdout, os.Stderr); err != nil {
 		fmt.Fprintln(os.Stderr, "coldshelf:", err)
-		os.Exit(1)
+		os.Exit(exitCode(err))
+	}
+}
+
+// problemsFoundError means a command finished its work and found problems:
+// exit status 2, which cron can tell apart from a failure (status 1).
+type problemsFoundError struct{ message string }
+
+func (e problemsFoundError) Error() string { return e.message }
+
+func exitCode(err error) int {
+	var problems problemsFoundError
+	switch {
+	case err == nil:
+		return 0
+	case errors.As(err, &problems):
+		return 2
+	default:
+		return 1
 	}
 }
 
@@ -45,6 +64,8 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return serveCommand(args[1:], stdout, stderr)
 	case "scan":
 		return scanCommand(args[1:], stdout, stderr)
+	case "verify":
+		return verifyCommand(args[1:], stdout, stderr)
 	case "search":
 		return searchCommand(args[1:], stdout, stderr)
 	case "drives":
@@ -104,6 +125,7 @@ func printUsage(w io.Writer) {
 Usage:
   coldshelf serve [--db PATH] [--listen 127.0.0.1:4877] [--open]
   coldshelf scan PATH [--name NAME] [--drive ID] [--hash none|quick|full]
+  coldshelf verify DRIVE --path MOUNT [--resume] [--allow-unhashed] [--json]
   coldshelf search QUERY [--drive ID] [--json]
   coldshelf drives [--json]
   coldshelf diff DRIVE --from SNAPSHOT --to SNAPSHOT [--json]
@@ -116,7 +138,12 @@ Usage:
   coldshelf demo [--db FILE] [--serve] [--open]
   coldshelf version
 
-Run "coldshelf COMMAND --help" for command-specific options.`)
+Run "coldshelf COMMAND --help" for command-specific options.
+
+verify exits 0 when every file was verified intact, 2 when it completed but
+found corrupt, modified, missing or unreadable files, or files without a full
+hash (unless --allow-unhashed), and 1 when it was interrupted or refused.
+See docs/VERIFY.md.`)
 }
 
 type serveOptions struct {
@@ -271,6 +298,118 @@ func scanCommand(args []string, stdout, stderr io.Writer) error {
 	fmt.Fprintf(stdout, "Cataloged %s\n  ID:         %s\n  Snapshot:   %d\n  Files:      %d\n  Folders:    %d\n  Size:       %s\n  Read errors: %d\n  Duration:   %s\n",
 		drive.Name, drive.ID, snapshot.ID, result.Files, result.Directories, humanBytes(result.Bytes), result.Errors, result.Duration.Round(time.Millisecond))
 	return nil
+}
+
+func verifyCommand(args []string, stdout, stderr io.Writer) error {
+	defaults, _ := server.DefaultCatalogPath()
+	flags := flag.NewFlagSet("verify", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	dbPath := flags.String("db", defaults, "catalog database path")
+	mount := flags.String("path", "", "directory where the drive is mounted (mount it read-only)")
+	resume := flags.Bool("resume", false, "continue the drive's latest verification if it was interrupted")
+	allowUnhashed := flags.Bool("allow-unhashed", false, "exit 0 even if some files have no full hash and could not be verified")
+	jsonOutput := flags.Bool("json", false, "print machine-readable JSON")
+	if err := flags.Parse(interspersed(args, "resume", "allow-unhashed", "json")); err != nil {
+		return err
+	}
+	if flags.NArg() != 1 || strings.TrimSpace(*mount) == "" {
+		return errors.New("usage: coldshelf verify DRIVE --path MOUNT [--resume] [--allow-unhashed] [--json]")
+	}
+	c, err := catalog.Open(*dbPath)
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	drive, err := c.ResolveDrive(ctx, flags.Arg(0))
+	if err != nil {
+		return err
+	}
+	started := time.Now()
+	var reported time.Time
+	var last verify.Progress
+	run, runErr := verify.Run(ctx, c, drive.ID, verify.Options{Mount: *mount, Resume: *resume, OnFile: func(progress verify.Progress) {
+		last = progress
+		if !*jsonOutput && time.Since(reported) >= 250*time.Millisecond {
+			reported = time.Now()
+			fmt.Fprintf(stderr, "\rChecked %d files · read %s", progress.Files, humanBytes(progress.Bytes))
+		}
+	}})
+	if !*jsonOutput && last.Files > 0 {
+		fmt.Fprintf(stderr, "\rChecked %d files · read %s\n", last.Files, humanBytes(last.Bytes))
+	}
+	if run.ID == 0 {
+		return runErr // refused: no run was created or changed
+	}
+	if drive.LatestSnapshotID != nil && run.SnapshotID != *drive.LatestSnapshotID {
+		fmt.Fprintf(stderr, "Warning: run %d verifies snapshot %d, but the drive's latest snapshot is now %d; start a new run without --resume to verify it.\n",
+			run.ID, run.SnapshotID, *drive.LatestSnapshotID)
+	}
+	// ponytail: lists at most 10000 problem files; the catalog keeps them all.
+	results, total, err := c.VerifyResults(context.Background(), run.ID, 10000)
+	if err != nil {
+		return errors.Join(runErr, err)
+	}
+	if *jsonOutput {
+		if err := json.NewEncoder(stdout).Encode(struct {
+			Run          catalog.VerifyRun      `json:"run"`
+			TotalResults int64                  `json:"total_results"`
+			Results      []catalog.VerifyResult `json:"results"`
+		}{run, total, results}); err != nil {
+			return err
+		}
+	} else {
+		printVerifySummary(stdout, drive, run, results, total, time.Since(started), *allowUnhashed)
+	}
+	if runErr != nil {
+		return runErr
+	}
+	if problems := run.Problems(); problems > 0 {
+		return problemsFoundError{fmt.Sprintf("verification found %d problem file(s)", problems)}
+	}
+	if run.FilesUnhashed > 0 && !*allowUnhashed {
+		return problemsFoundError{fmt.Sprintf("%d file(s) have no full hash and were not verified; rescan with --hash full, or pass --allow-unhashed", run.FilesUnhashed)}
+	}
+	return nil
+}
+
+func printVerifySummary(w io.Writer, drive catalog.Drive, run catalog.VerifyRun, results []catalog.VerifyResult, total int64, elapsed time.Duration, allowUnhashed bool) {
+	fmt.Fprintf(w, "Verification %d of %s · %s\n", run.ID, drive.Name, run.Status)
+	if run.Failure != "" {
+		fmt.Fprintf(w, "  Stopped:     %s\n", run.Failure)
+	}
+	fmt.Fprintf(w, "  Reference:   snapshot %d\n  OK:          %d\n  Corrupt:     %d\n  Modified:    %d\n  Missing:     %d\n  Unreadable:  %d\n",
+		run.SnapshotID, run.FilesOK, run.FilesCorrupt, run.FilesModified, run.FilesMissing, run.FilesUnreadable)
+	unhashedNote := "not verified; exit status 2 unless --allow-unhashed"
+	if allowUnhashed {
+		unhashedNote = "not verified; allowed by --allow-unhashed"
+	}
+	fmt.Fprintf(w, "  Unhashed:    %d (%s)\n", run.FilesUnhashed, unhashedNote)
+	fmt.Fprintf(w, "  Read:        %s\n  Took:        %s\n", humanBytes(run.BytesRead), elapsed.Round(time.Millisecond))
+	for index, item := range results {
+		if index == 20 {
+			break
+		}
+		detail := item.Message
+		switch {
+		case detail != "":
+		case item.Outcome == "corrupt":
+			detail = "content changed; size and date did not"
+		case item.Outcome == "modified" && item.ActualSize != nil && *item.ActualSize != item.ExpectedSize:
+			detail = fmt.Sprintf("size %d -> %d", item.ExpectedSize, *item.ActualSize)
+		case item.Outcome == "modified":
+			detail = "content and modification time changed"
+		}
+		line := fmt.Sprintf("  %-10s  %q", item.Outcome, item.Path)
+		if detail != "" {
+			line += "  " + detail
+		}
+		fmt.Fprintln(w, line)
+	}
+	if total > 20 {
+		fmt.Fprintf(w, "  %d more: open the drive in 'coldshelf serve', or GET /api/verifications/%d/results\n", total-20, run.ID)
+	}
 }
 
 func searchCommand(args []string, stdout, stderr io.Writer) error {

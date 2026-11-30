@@ -107,7 +107,7 @@ func scanEntry(row rowScanner) (Entry, error) {
 		&e.Extension, &e.Kind, &e.Size, &modified, &e.Hash, &hidden); err != nil {
 		return Entry{}, fmt.Errorf("read entry: %w", err)
 	}
-	if modified > 0 {
+	if modified != 0 { // 0 means unknown; pre-1970 times are negative
 		e.ModifiedAt = time.Unix(modified, 0).UTC()
 	}
 	e.Hidden = hidden != 0
@@ -150,7 +150,7 @@ func (c *Catalog) Search(ctx context.Context, query, driveID string, limit int) 
 			&h.DriveID, &h.DriveName, &h.Location); err != nil {
 			return nil, fmt.Errorf("read search result: %w", err)
 		}
-		if modified > 0 {
+		if modified != 0 {
 			h.ModifiedAt = time.Unix(modified, 0).UTC()
 		}
 		h.Hidden = hidden != 0
