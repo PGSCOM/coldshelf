@@ -319,8 +319,12 @@ func securityMiddleware(next http.Handler) http.Handler {
 		}
 		if origin := r.Header.Get("Origin"); origin != "" {
 			parsed, err := url.Parse(origin)
+			if err != nil {
+				writeError(w, http.StatusForbidden, errors.New("cross-origin requests are not allowed"))
+				return
+			}
 			originIP := net.ParseIP(parsed.Hostname())
-			if err != nil || (!strings.EqualFold(parsed.Hostname(), "localhost") && (originIP == nil || !originIP.IsLoopback())) {
+			if !strings.EqualFold(parsed.Hostname(), "localhost") && (originIP == nil || !originIP.IsLoopback()) {
 				writeError(w, http.StatusForbidden, errors.New("cross-origin requests are not allowed"))
 				return
 			}
