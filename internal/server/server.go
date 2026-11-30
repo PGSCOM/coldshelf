@@ -43,6 +43,7 @@ func New(c *catalog.Catalog, version string) (*Server, error) {
 	mux.HandleFunc("PATCH /api/drives/{id}", s.updateDrive)
 	mux.HandleFunc("GET /api/drives/{id}/entries", s.entries)
 	mux.HandleFunc("GET /api/drives/{id}/snapshots", s.snapshots)
+	mux.HandleFunc("GET /api/snapshots/{id}/errors", s.snapshotErrors)
 	mux.HandleFunc("GET /api/drives/{id}/diff", s.diff)
 	mux.HandleFunc("GET /api/drives/{id}/label.svg", s.driveLabel)
 	mux.HandleFunc("GET /api/search", s.search)
@@ -153,6 +154,16 @@ func (s *Server) entries(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) snapshots(w http.ResponseWriter, r *http.Request) {
 	value, err := s.catalog.ListSnapshots(r.Context(), r.PathValue("id"))
+	respond(w, value, err)
+}
+
+func (s *Server) snapshotErrors(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, errors.New("snapshot id must be an integer"))
+		return
+	}
+	value, err := s.catalog.SnapshotErrors(r.Context(), id, queryInt(r, "limit", 200))
 	respond(w, value, err)
 }
 

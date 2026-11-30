@@ -125,7 +125,7 @@ func (m *jobManager) run(jobID, driveID, root string, mode scanner.HashMode, exc
 		func(progress scanner.Progress) {
 			m.update(jobID, func(job *ScanJob) { job.Progress = progress })
 		},
-		func(_ string, _ error) { writer.AddError() },
+		writer.AddError,
 	)
 	if scanErr != nil {
 		_ = writer.Fail(scanErr)

@@ -1,0 +1,163 @@
+package catalog
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"strconv"
+)
+
+// Fork-owned schema. Upstream tables and metadata.schema_version are never
+// altered here; fork objects are additive and versioned under their own
+// metadata key, so an upstream binary still opens the catalog.
+//
+// import-catalog copies only upstream tables: fork tables of the SOURCE
+// catalog (scan errors, and later verification history) are not copied,
+// because imported snapshots are renumbered and their evidence belongs to the
+// catalog that observed it.
+const (
+	preservationVersionKey    = "preservation_schema_version"
+	preservationSchemaVersion = 1
+)
+
+var preservationSchemaStatements = []string{
+	// Version 1: per-path read errors of a scan. path is catalog-relative with
+	// '/' separators; '' is the scan root itself.
+	`CREATE TABLE IF NOT EXISTS scan_errors (
+			snapshot_id INTEGER NOT NULL REFERENCES snapshots(id) ON DELETE CASCADE,
+			path TEXT NOT NULL,
+			op TEXT NOT NULL CHECK (op IN ('walk','stat','hash')),
+			message TEXT NOT NULL,
+			PRIMARY KEY (snapshot_id, path, op)
+		)`,
+}
+
+// migratePreservationTx creates the fork tables after the upstream migration.
+// Like migrateSchemaTx it writes only when needed: CREATE ... IF NOT EXISTS on
+// existing objects takes no write lock, and the version is upserted only when
+// it differs, so opening a current catalog never waits on a running scan.
+func migratePreservationTx(ctx context.Context, tx *sql.Tx) error {
+	recorded, err := readPreservationVersion(func(query string, args ...any) *sql.Row {
+		return tx.QueryRowContext(ctx, query, args...)
+	})
+	if err != nil {
+		return err
+	}
+	for _, statement := range preservationSchemaStatements {
+		if _, err := tx.ExecContext(ctx, statement); err != nil {
+			return fmt.Errorf("migrate preservation schema: %w", err)
+		}
+	}
+	if recorded == preservationSchemaVersion {
+		return nil
+	}
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO metadata(key, value) VALUES(?, ?)
+		 ON CONFLICT(key) DO UPDATE SET value=excluded.value`,
+		preservationVersionKey, strconv.Itoa(preservationSchemaVersion)); err != nil {
+		return fmt.Errorf("record preservation schema version: %w", err)
+	}
+	return nil
+}
+
+// migrateSchemasTx runs the upstream migration and then the fork's. It is the
+// single entry point used by Open and by import's write transaction.
+func migrateSchemasTx(ctx context.Context, tx *sql.Tx) error {
+	if err := migrateSchemaTx(ctx, tx); err != nil {
+		return err
+	}
+	return migratePreservationTx(ctx, tx)
+}
+
+// readPreservationVersion returns 0 when the key is absent and rejects a
+// version newer than this binary understands.
+func readPreservationVersion(queryRow func(string, ...any) *sql.Row) (int, error) {
+	var recorded string
+	err := queryRow(`SELECT value FROM metadata WHERE key=?`, preservationVersionKey).Scan(&recorded)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, fmt.Errorf("read preservation schema version: %w", err)
+	}
+	version, err := strconv.Atoi(recorded)
+	if err != nil || version < 1 {
+		return 0, fmt.Errorf("invalid preservation schema version %q", recorded)
+	}
+	if version > preservationSchemaVersion {
+		return 0, fmt.Errorf("catalog preservation schema version %d is newer than supported version %d", version, preservationSchemaVersion)
+	}
+	return version, nil
+}
+
+// MaxStoredScanErrors caps the read errors stored per snapshot. The snapshot's
+// error_count still counts every error.
+const MaxStoredScanErrors = 10000
+
+// ScanError is one failed read during a scan.
+type ScanError struct {
+	Path    string `json:"path"`
+	Op      string `json:"op"`
+	Message string `json:"message"`
+}
+
+// SnapshotErrors is the stored error report of one snapshot. Stored can be
+// lower than ErrorCount when the cap was reached or the snapshot predates
+// per-path error tracking.
+type SnapshotErrors struct {
+	SnapshotID int64       `json:"snapshot_id"`
+	DriveID    string      `json:"drive_id"`
+	Status     string      `json:"status"`
+	Failure    string      `json:"failure,omitempty"`
+	ErrorCount int64       `json:"error_count"`
+	Stored     int64       `json:"stored"`
+	Errors     []ScanError `json:"errors"`
+}
+
+func insertScanErrors(ctx context.Context, tx *sql.Tx, snapshotID int64, items []ScanError) error {
+	if len(items) == 0 {
+		return nil
+	}
+	statement, err := tx.PrepareContext(ctx, `INSERT OR IGNORE INTO scan_errors(snapshot_id, path, op, message) VALUES(?,?,?,?)`)
+	if err != nil {
+		return fmt.Errorf("prepare scan errors: %w", err)
+	}
+	defer statement.Close()
+	for _, item := range items {
+		if _, err := statement.ExecContext(ctx, snapshotID, item.Path, item.Op, item.Message); err != nil {
+			return fmt.Errorf("store scan error for %q: %w", item.Path, err)
+		}
+	}
+	return nil
+}
+
+// SnapshotErrors lists up to limit stored read errors of a snapshot in path
+// order, with the total stored and the snapshot's error_count.
+func (c *Catalog) SnapshotErrors(ctx context.Context, snapshotID int64, limit int) (SnapshotErrors, error) {
+	snapshot, err := c.GetSnapshot(ctx, snapshotID)
+	if err != nil {
+		return SnapshotErrors{}, err
+	}
+	if limit <= 0 || limit > MaxStoredScanErrors {
+		limit = MaxStoredScanErrors
+	}
+	out := SnapshotErrors{
+		SnapshotID: snapshot.ID, DriveID: snapshot.DriveID, Status: snapshot.Status,
+		Failure: snapshot.Failure, ErrorCount: snapshot.ErrorCount, Errors: []ScanError{},
+	}
+	rows, err := c.db.QueryContext(ctx, `SELECT path, op, message, COUNT(*) OVER ()
+		FROM scan_errors WHERE snapshot_id=? ORDER BY path, op LIMIT ?`, snapshotID, limit)
+	if err != nil {
+		return SnapshotErrors{}, fmt.Errorf("list scan errors: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var item ScanError
+		if err := rows.Scan(&item.Path, &item.Op, &item.Message, &out.Stored); err != nil {
+			return SnapshotErrors{}, fmt.Errorf("read scan error: %w", err)
+		}
+		out.Errors = append(out.Errors, item)
+	}
+	return out, rows.Err()
+}

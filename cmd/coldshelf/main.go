@@ -51,6 +51,8 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return drivesCommand(args[1:], stdout, stderr)
 	case "diff":
 		return diffCommand(args[1:], stdout, stderr)
+	case "errors":
+		return errorsCommand(args[1:], stdout, stderr)
 	case "label":
 		return labelCommand(args[1:], stdout, stderr)
 	case "export":
@@ -103,6 +105,7 @@ Usage:
   coldshelf search QUERY [--drive ID] [--json]
   coldshelf drives [--json]
   coldshelf diff DRIVE --from SNAPSHOT --to SNAPSHOT [--json]
+  coldshelf errors DRIVE [--snapshot N] [--limit N] [--json]
   coldshelf label DRIVE [--out label.svg]
   coldshelf export [--format json|csv] [--out FILE]
   coldshelf import-efu FILE --name NAME [--strip-prefix PATH]
@@ -236,10 +239,10 @@ func scanCommand(args []string, stdout, stderr io.Writer) error {
 				fmt.Fprintf(stderr, "\rIndexed %d files · %s", progress.Files, humanBytes(progress.Bytes))
 			}
 		},
-		func(scanPath string, scanErr error) {
-			writer.AddError()
+		func(scanPath, op string, scanErr error) {
+			writer.AddError(scanPath, op, scanErr)
 			if !*jsonOutput {
-				fmt.Fprintf(stderr, "\nSkipped %s: %v\n", scanPath, scanErr)
+				fmt.Fprintf(stderr, "\nRead error (%s) %q: %v\n", op, scanPath, scanErr)
 			}
 		},
 	)
@@ -369,6 +372,76 @@ func diffCommand(args []string, stdout, stderr io.Writer) error {
 	}
 	if len(changes) == 0 {
 		fmt.Fprintln(stdout, "No file-level changes.")
+	}
+	return nil
+}
+
+func errorsCommand(args []string, stdout, stderr io.Writer) error {
+	defaults, _ := server.DefaultCatalogPath()
+	flags := flag.NewFlagSet("errors", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	dbPath := flags.String("db", defaults, "catalog database path")
+	snapshotID := flags.Int64("snapshot", 0, "snapshot ID (default: the drive's most recent scan, any status)")
+	limit := flags.Int("limit", 100, "maximum errors to list")
+	jsonOutput := flags.Bool("json", false, "print machine-readable JSON")
+	if err := flags.Parse(interspersed(args, "json")); err != nil {
+		return err
+	}
+	if flags.NArg() != 1 {
+		return errors.New("usage: coldshelf errors DRIVE [--snapshot N] [--limit N] [--json]")
+	}
+	c, err := catalog.Open(*dbPath)
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	ctx := context.Background()
+	drive, err := c.ResolveDrive(ctx, flags.Arg(0))
+	if err != nil {
+		return err
+	}
+	id := *snapshotID
+	if id == 0 {
+		snapshots, err := c.ListSnapshots(ctx, drive.ID)
+		if err != nil {
+			return err
+		}
+		for _, snapshot := range snapshots {
+			id = max(id, snapshot.ID)
+		}
+		if id == 0 {
+			return fmt.Errorf("drive %s has no snapshots", drive.Name)
+		}
+	}
+	report, err := c.SnapshotErrors(ctx, id, *limit)
+	if err != nil {
+		return err
+	}
+	if report.DriveID != drive.ID {
+		return fmt.Errorf("snapshot %d does not belong to drive %s", id, drive.Name)
+	}
+	if *jsonOutput {
+		return json.NewEncoder(stdout).Encode(report)
+	}
+	status := report.Status
+	if report.Failure != "" {
+		status += ": " + report.Failure
+	}
+	fmt.Fprintf(stdout, "%s · snapshot %d · %s\n", drive.Name, report.SnapshotID, status)
+	if report.ErrorCount == 0 && report.Stored == 0 {
+		fmt.Fprintln(stdout, "No read errors recorded.")
+		return nil
+	}
+	fmt.Fprintf(stdout, "Read errors: %d counted, %d stored\n", report.ErrorCount, report.Stored)
+	for _, item := range report.Errors {
+		fmt.Fprintf(stdout, "  %-4s  %q  %s\n", item.Op, item.Path, item.Message)
+	}
+	if shown := int64(len(report.Errors)); shown < report.Stored {
+		fmt.Fprintf(stdout, "Showing %d of %d stored errors; use --limit %d to list all.\n", shown, report.Stored, report.Stored)
+	}
+	if report.ErrorCount > report.Stored {
+		fmt.Fprintf(stdout, "%d error(s) have no stored path: the snapshot was imported from another catalog, scanned before per-path tracking, or had more than %d errors.\n",
+			report.ErrorCount-report.Stored, catalog.MaxStoredScanErrors)
 	}
 	return nil
 }
