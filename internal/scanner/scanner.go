@@ -172,7 +172,12 @@ func Scan(ctx context.Context, root string, options Options, yield YieldFunc, on
 		if entry.Kind == "file" {
 			entry.Size = itemInfo.Size()
 			entry.Extension = strings.ToLower(strings.TrimPrefix(filepath.Ext(item.Name()), "."))
-			if options.HashMode != HashNone {
+			// Never open pipes, sockets or devices: opening a FIFO blocks
+			// forever and devices can be endless; they keep an empty hash.
+			// Not IsRegular: Windows reports some data files (compressed,
+			// cloud placeholders) as ModeIrregular, and those must be hashed.
+			special := os.ModeNamedPipe | os.ModeSocket | os.ModeDevice | os.ModeCharDevice
+			if options.HashMode != HashNone && itemInfo.Mode()&special == 0 {
 				entry.Hash, err = hashFile(ctx, fullPath, itemInfo.Size(), options.HashMode)
 				if err != nil {
 					if err := reportError(fullPath, err); err != nil {
