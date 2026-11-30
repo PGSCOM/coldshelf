@@ -55,6 +55,8 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return labelCommand(args[1:], stdout, stderr)
 	case "export":
 		return exportCommand(args[1:], stdout, stderr)
+	case "backup":
+		return backupCommand(args[1:], stdout, stderr)
 	case "import-efu":
 		return importEFUCommand(args[1:], stdout, stderr)
 	case "import-catalog":
@@ -105,6 +107,7 @@ Usage:
   coldshelf diff DRIVE --from SNAPSHOT --to SNAPSHOT [--json]
   coldshelf label DRIVE [--out label.svg]
   coldshelf export [--format json|csv] [--out FILE]
+  coldshelf backup --out FILE [--json]
   coldshelf import-efu FILE --name NAME [--strip-prefix PATH]
   coldshelf import-catalog FILE [--dry-run] [--rename-conflicts] [--trust-full-hashes]
   coldshelf demo [--db FILE] [--serve] [--open]
@@ -442,6 +445,58 @@ func exportCommand(args []string, stdout, stderr io.Writer) error {
 	default:
 		return errors.New("--format must be json or csv")
 	}
+}
+
+type backupOptions struct {
+	dbPath     string
+	outPath    string
+	jsonOutput bool
+}
+
+func parseBackupOptions(args []string, stderr io.Writer) (backupOptions, error) {
+	defaults, _ := server.DefaultCatalogPath()
+	flags := flag.NewFlagSet("backup", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	dbPath := flags.String("db", defaults, "catalog database path")
+	outPath := flags.String("out", "", "new backup file; an existing file is never replaced")
+	jsonOutput := flags.Bool("json", false, "print machine-readable JSON")
+	if err := flags.Parse(args); err != nil {
+		return backupOptions{}, err
+	}
+	if flags.NArg() != 0 || strings.TrimSpace(*outPath) == "" {
+		return backupOptions{}, errors.New("usage: coldshelf backup --out FILE [--db PATH] [--json]")
+	}
+	return backupOptions{dbPath: *dbPath, outPath: *outPath, jsonOutput: *jsonOutput}, nil
+}
+
+func backupCommand(args []string, stdout, stderr io.Writer) error {
+	options, err := parseBackupOptions(args, stderr)
+	if err != nil {
+		return err
+	}
+	// catalog.Open would create an empty catalog, and an empty "verified"
+	// backup from a mistyped --db is worse than an error.
+	if _, err := os.Stat(options.dbPath); err != nil {
+		return fmt.Errorf("catalog %s cannot be backed up: %w", options.dbPath, err)
+	}
+	c, err := catalog.Open(options.dbPath)
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	result, err := c.Backup(context.Background(), options.outPath)
+	if err != nil {
+		return err
+	}
+	if options.jsonOutput {
+		return json.NewEncoder(stdout).Encode(result)
+	}
+	fmt.Fprintf(stdout, "Verified backup written to %s\n", result.Path)
+	fmt.Fprintf(stdout, "  Size:        %s\n", humanBytes(result.SizeBytes))
+	fmt.Fprintf(stdout, "  SHA-256:     %s\n", result.SHA256)
+	fmt.Fprintf(stdout, "  Contents:    %d drives, %d complete snapshots, %d entries\n", result.Drives, result.CompleteSnapshots, result.Entries)
+	fmt.Fprintf(stdout, "  Duration:    %s\n", (time.Duration(result.DurationMillis) * time.Millisecond).String())
+	return nil
 }
 
 func importEFUCommand(args []string, stdout, stderr io.Writer) error {
