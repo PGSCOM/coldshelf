@@ -44,9 +44,10 @@ a { color: inherit; }
 .nav-item.active { color: var(--ink); background: var(--acid); font-weight: 700; }
 .nav-icon { font-size: 22px; line-height: 1; }
 kbd { min-width: 25px; padding: 2px 6px; border: 1px solid currentColor; border-radius: 5px; font: 10px ui-monospace, monospace; opacity: .5; text-align: center; }
-.sidebar-section { margin-top: 34px; min-height: 0; }
+.sidebar-section { margin: 34px 0 8px; min-height: 140px; flex: 1; display: flex; flex-direction: column; }
 .sidebar-heading { display: flex; justify-content: space-between; padding: 0 10px 10px; color: #859087; font-size: 11px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; }
-.drive-nav { display: grid; gap: 3px; }
+.drive-nav { min-height: 0; padding-bottom: 40px; display: grid; grid-auto-rows: max-content; align-content: start; gap: 3px; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: rgba(249,245,235,.2) transparent; -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 40px), transparent); mask-image: linear-gradient(to bottom, #000 calc(100% - 40px), transparent); }
+.drive-nav button:focus-visible { outline: 2px solid var(--acid); outline-offset: -2px; }
 .drive-nav button { width: 100%; border: 0; border-radius: 9px; padding: 9px 10px; display: grid; grid-template-columns: 10px 1fr; gap: 9px; align-items: center; color: #c6cec5; background: transparent; text-align: left; overflow: hidden; }
 .drive-nav button:hover { background: rgba(255,255,255,.06); color: white; }
 .drive-nav button span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
