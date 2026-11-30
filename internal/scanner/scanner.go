@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path"
@@ -47,6 +48,11 @@ type Result struct {
 	Duration    time.Duration
 }
 
+// ErrRootUnavailable reports that the scan root disappeared or was replaced
+// during a scan (for example, the drive was unplugged). A scan that returns it
+// is partial and must not be recorded as a complete snapshot.
+var ErrRootUnavailable = errors.New("scan root is no longer available")
+
 type YieldFunc func(catalog.Entry) error
 type ProgressFunc func(Progress)
 type ErrorFunc func(path string, err error)
@@ -72,23 +78,61 @@ func Scan(ctx context.Context, root string, options Options, yield YieldFunc, on
 	if !info.IsDir() {
 		return Result{}, errors.New("scan root must be a directory or mounted volume")
 	}
+	// Windows loads file IDs lazily from the path; load the original root's ID
+	// now so a directory later mounted at the same path cannot match it. If
+	// loading an ID fails, os.SameFile returns false, which fails safe: the scan
+	// ends failed instead of publishing a partial snapshot.
+	os.SameFile(info, info)
+	// checkRoot verifies the root is still the same directory and still
+	// readable. Stat alone is not enough: a drive pulled from a mount point that
+	// stays in place can keep answering Stat from the cached inode while every
+	// read fails, so list one entry as well.
+	checkRoot := func() error {
+		current, err := os.Stat(absRoot)
+		if err != nil {
+			return fmt.Errorf("%w: %w", ErrRootUnavailable, err)
+		}
+		if !os.SameFile(info, current) {
+			return fmt.Errorf("%w: %s now refers to a different directory", ErrRootUnavailable, absRoot)
+		}
+		dir, err := os.Open(absRoot)
+		if err != nil {
+			return fmt.Errorf("%w: %w", ErrRootUnavailable, err)
+		}
+		_, err = dir.ReadDir(1)
+		dir.Close()
+		if err != nil && err != io.EOF {
+			return fmt.Errorf("%w: %w", ErrRootUnavailable, err)
+		}
+		return nil
+	}
 
 	started := time.Now()
 	progress := Progress{StartedAt: started, LastReportedAt: started}
 	result := Result{Root: absRoot}
 	lastReport := started
+	// reportError counts a per-path error and aborts the walk if the root itself
+	// is gone; isolated errors under an intact root are only counted.
+	reportError := func(fullPath string, err error) error {
+		progress.Errors++
+		result.Errors++
+		if onError != nil {
+			onError(fullPath, err)
+		}
+		return checkRoot()
+	}
 
 	err = filepath.WalkDir(absRoot, func(fullPath string, item fs.DirEntry, walkErr error) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		if walkErr != nil {
-			progress.Errors++
-			result.Errors++
-			if onError != nil {
-				onError(fullPath, walkErr)
+			err := reportError(fullPath, walkErr)
+			if err == nil && fullPath == absRoot {
+				// The root itself could not be listed: nothing was cataloged.
+				err = fmt.Errorf("%w: %w", ErrRootUnavailable, walkErr)
 			}
-			return nil
+			return err
 		}
 		if fullPath == absRoot {
 			return nil
@@ -121,12 +165,7 @@ func Scan(ctx context.Context, root string, options Options, yield YieldFunc, on
 
 		itemInfo, err := item.Info()
 		if err != nil {
-			progress.Errors++
-			result.Errors++
-			if onError != nil {
-				onError(fullPath, err)
-			}
-			return nil
+			return reportError(fullPath, err)
 		}
 		entry.ModifiedAt = itemInfo.ModTime().UTC()
 		entry.Hidden = fileIsHidden(item.Name(), itemInfo)
@@ -136,10 +175,8 @@ func Scan(ctx context.Context, root string, options Options, yield YieldFunc, on
 			if options.HashMode != HashNone {
 				entry.Hash, err = hashFile(ctx, fullPath, itemInfo.Size(), options.HashMode)
 				if err != nil {
-					progress.Errors++
-					result.Errors++
-					if onError != nil {
-						onError(fullPath, err)
+					if err := reportError(fullPath, err); err != nil {
+						return err
 					}
 				}
 			}
@@ -164,6 +201,10 @@ func Scan(ctx context.Context, root string, options Options, yield YieldFunc, on
 		}
 		return nil
 	})
+	if err == nil {
+		// The root may vanish after the last entry without causing an error.
+		err = checkRoot()
+	}
 	result.Duration = time.Since(started)
 	if onProgress != nil {
 		progress.LastReportedAt = time.Now()
