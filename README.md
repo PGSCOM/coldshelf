@@ -30,6 +30,7 @@ ColdShelf is one executable with an embedded local web interface. There is no se
 - **Import an existing Everything index.** Windows users can ingest an [Everything File List (EFU)](docs/EFU_IMPORT.md) instead of rescanning.
 - **Merge catalogs from another computer.** Import every complete snapshot while preserving stable drive IDs, with a [dry-run and explicit conflict policy](docs/CATALOG_IMPORT.md).
 - **Catch silent corruption.** `coldshelf verify` re-reads a drive against its full SHA-256 reference and reports corrupt, modified, missing and unreadable files, without ever writing to the drive. See [VERIFY.md](docs/VERIFY.md).
+- **Know which disk is plugged in.** Scans and verifications record the drive's physical identity (WWN, serial, filesystem UUID, volume serial) and refuse a mount that is another drive. See [IDENTITY.md](docs/IDENTITY.md).
 - **Keep read errors, not just a count.** Every path that could not be read during a scan is stored with the failing operation (`coldshelf errors`).
 - **Check a drive without ColdShelf.** `coldshelf manifest` writes a drive's hashes as a `sha256sum -c` manifest. See [MANIFEST.md](docs/MANIFEST.md).
 - **Back up the catalog itself.** `coldshelf backup` writes a verified, consistent copy of the live catalog. See [RECOVERY.md](docs/RECOVERY.md).
@@ -92,12 +93,13 @@ ColdShelf never follows symbolic links and never writes to the scanned path. Per
 
 ```text
 coldshelf serve [--db PATH] [--listen 127.0.0.1:4877] [--open]
-coldshelf scan PATH [--name NAME] [--drive ID] [--hash none|quick|full]
-coldshelf verify DRIVE --path MOUNT [--resume] [--allow-unhashed] [--json]
+coldshelf scan PATH [--name NAME] [--drive ID] [--hash none|quick|full] [--force-identity]
+coldshelf verify DRIVE --path MOUNT [--resume] [--allow-unhashed] [--force-identity] [--json]
 coldshelf search QUERY [--drive ID] [--json]
 coldshelf drives [--json]
 coldshelf diff DRIVE --from SNAPSHOT --to SNAPSHOT [--json]
 coldshelf errors DRIVE [--snapshot N] [--limit N] [--json]
+coldshelf identity DRIVE [--path MOUNT] [--json]
 coldshelf label DRIVE [--out label.svg]
 coldshelf export [--format json|csv] [--out FILE]
 coldshelf manifest DRIVE [--snapshot ID] [--out FILE] [--allow-unhashed]

@@ -1,0 +1,93 @@
+//go:build linux
+
+package server_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/CAOShurong/coldshelf/internal/catalog"
+	"github.com/CAOShurong/coldshelf/internal/device/devicetest"
+	"github.com/CAOShurong/coldshelf/internal/server"
+)
+
+func TestScanJobChecksAndRecordsIdentity(t *testing.T) {
+	ctx := context.Background()
+	mountA, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	mountB, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("COLDSHELF_DEVICE_ROOT", devicetest.FakeHost(t, map[string]string{mountA: "uuid-a", mountB: "uuid-b"}))
+	db, err := catalog.Open(filepath.Join(t.TempDir(), "catalog.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	srv, err := server.New(db, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	scan := func(input server.ScanRequest) (int, string) {
+		payload, _ := json.Marshal(input)
+		request := httptest.NewRequest(http.MethodPost, "http://localhost/api/scans", bytes.NewReader(payload))
+		request.Header.Set("Content-Type", "application/json")
+		response := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(response, request)
+		if response.Code != http.StatusAccepted {
+			return response.Code, response.Body.String()
+		}
+		var job server.ScanJob
+		if err := json.Unmarshal(response.Body.Bytes(), &job); err != nil {
+			t.Fatal(err)
+		}
+		for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+			if job, _ = srvJob(t, srv, job.ID); job.Status == "complete" || job.Status == "failed" {
+				return response.Code, job.Status
+			}
+		}
+		t.Fatal("scan job timed out")
+		return 0, ""
+	}
+
+	if code, status := scan(server.ScanRequest{Name: "A", Path: mountA}); code != http.StatusAccepted || status != "complete" {
+		t.Fatalf("scan A: %d %s", code, status)
+	}
+	drive, err := db.ResolveDrive(ctx, "A")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored, err := db.DriveIdentities(ctx, drive.ID); err != nil || len(stored) != 1 || stored[0].Value != "uuid-a" {
+		t.Fatalf("identity not recorded by the scan job: %#v, %v", stored, err)
+	}
+	if code, body := scan(server.ScanRequest{DriveID: drive.ID, Path: mountB}); code != http.StatusBadRequest || !strings.Contains(body, `is not drive \"A\"`) {
+		t.Fatalf("rescan of A from B: %d %s", code, body)
+	}
+	if code, body := scan(server.ScanRequest{Name: "Again", Path: mountA}); code != http.StatusBadRequest || !strings.Contains(body, "already cataloged") {
+		t.Fatalf("A as a new drive: %d %s", code, body)
+	}
+	if drives, _ := db.ListDrives(ctx); len(drives) != 1 {
+		t.Fatalf("a refused scan created a drive: %#v", drives)
+	}
+	if code, status := scan(server.ScanRequest{Name: "Again", Path: mountA, ForceIdentity: true}); code != http.StatusAccepted || status != "complete" {
+		t.Fatalf("forced scan: %d %s", code, status)
+	}
+}
+
+func srvJob(t *testing.T, srv *server.Server, id string) (server.ScanJob, error) {
+	t.Helper()
+	response := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "http://localhost/api/jobs/"+id, nil))
+	var job server.ScanJob
+	return job, json.Unmarshal(response.Body.Bytes(), &job)
+}
