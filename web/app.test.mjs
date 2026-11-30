@@ -106,3 +106,40 @@ test("scanErrorsHTML names the drive root", () => {
   assert.ok(!html.includes("Showing"));
   assert.ok(!html.includes("without a stored path"));
 });
+
+test("verificationSummary reports never verified and counts problems", () => {
+  const harness = createHarness();
+  assert.equal(harness.context.verificationSummary(undefined), "Never verified");
+  const summary = harness.context.verificationSummary({
+    status: "complete", updated_at: "2026-11-30T10:00:00Z", completed_at: "2026-11-30T10:00:00Z",
+    files_ok: 9, files_corrupt: 1, files_modified: 0, files_missing: 0, files_unreadable: 0, files_unhashed: 2,
+  });
+  assert.match(summary, /complete · 9 OK · 1 problem · 2 unhashed$/);
+});
+
+test("verifyProblemsHTML escapes untrusted paths and messages", () => {
+  const harness = createHarness();
+  const html = harness.context.verifyProblemsHTML({
+    total: 2,
+    results: [{ outcome: "unreadable", path: "<b>x</b>.mov", message: "open: <denied>" }],
+  });
+  assert.ok(!html.includes("<b>"));
+  assert.match(html, /&lt;b&gt;x&lt;\/b&gt;\.mov/);
+  assert.match(html, /open: &lt;denied&gt;/);
+  assert.match(html, /Showing 1 of 2 problem files\./);
+});
+
+test("verifyProblemsHTML tags each row with a known outcome only", () => {
+  const harness = createHarness();
+  const html = harness.context.verifyProblemsHTML({
+    total: 2,
+    results: [
+      { outcome: "modified", path: "a.txt", expected_size: 1, actual_size: 1 },
+      { outcome: 'x" onmouseover="alert(1)', path: "b.txt" },
+    ],
+  });
+  assert.match(html, /data-outcome="modified"/);
+  assert.match(html, /Content and modification time changed\./);
+  assert.match(html, /data-outcome="unknown"/);
+  assert.ok(!html.includes('data-outcome="x'));
+});

@@ -12,6 +12,32 @@ import (
 
 const quickSampleSize int64 = 64 * 1024
 
+// FullHash reads r to the end and returns its full SHA-256 as
+// "sha256:<hex>" plus the bytes read. A cancelled ctx stops it between reads
+// and returns ctx.Err() unwrapped.
+func FullHash(ctx context.Context, r io.Reader) (string, int64, error) {
+	hasher := sha256.New()
+	buffer := make([]byte, 256*1024)
+	var total int64
+	for {
+		if err := ctx.Err(); err != nil {
+			return "", total, err
+		}
+		n, readErr := r.Read(buffer)
+		if n > 0 {
+			_, _ = hasher.Write(buffer[:n])
+			total += int64(n)
+		}
+		if readErr == io.EOF {
+			break
+		}
+		if readErr != nil {
+			return "", total, fmt.Errorf("hash file: %w", readErr)
+		}
+	}
+	return "sha256:" + hex.EncodeToString(hasher.Sum(nil)), total, nil
+}
+
 func hashFile(ctx context.Context, path string, size int64, mode HashMode) (string, error) {
 	file, err := os.Open(path)
 	if err != nil {
@@ -19,27 +45,12 @@ func hashFile(ctx context.Context, path string, size int64, mode HashMode) (stri
 	}
 	defer file.Close()
 
-	hasher := sha256.New()
 	if mode == HashFull {
-		buffer := make([]byte, 256*1024)
-		for {
-			if err := ctx.Err(); err != nil {
-				return "", err
-			}
-			n, readErr := file.Read(buffer)
-			if n > 0 {
-				_, _ = hasher.Write(buffer[:n])
-			}
-			if readErr == io.EOF {
-				break
-			}
-			if readErr != nil {
-				return "", fmt.Errorf("hash file: %w", readErr)
-			}
-		}
-		return "sha256:" + hex.EncodeToString(hasher.Sum(nil)), nil
+		hash, _, err := FullHash(ctx, file)
+		return hash, err
 	}
 
+	hasher := sha256.New()
 	var sizeBytes [8]byte
 	binary.LittleEndian.PutUint64(sizeBytes[:], uint64(size))
 	_, _ = hasher.Write(sizeBytes[:])

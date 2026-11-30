@@ -13,12 +13,12 @@ import (
 // metadata key, so an upstream binary still opens the catalog.
 //
 // import-catalog copies only upstream tables: fork tables of the SOURCE
-// catalog (scan errors, and later verification history) are not copied,
+// catalog (scan errors, verification history) are not copied,
 // because imported snapshots are renumbered and their evidence belongs to the
 // catalog that observed it.
 const (
 	preservationVersionKey    = "preservation_schema_version"
-	preservationSchemaVersion = 1
+	preservationSchemaVersion = 2
 )
 
 var preservationSchemaStatements = []string{
@@ -30,6 +30,41 @@ var preservationSchemaStatements = []string{
 			op TEXT NOT NULL CHECK (op IN ('walk','stat','hash')),
 			message TEXT NOT NULL,
 			PRIMARY KEY (snapshot_id, path, op)
+		)`,
+	// Version 2: verification runs against a reference snapshot. last_path is
+	// the resume point in BINARY path order; only non-OK results get a row.
+	`CREATE TABLE IF NOT EXISTS verify_runs (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			drive_id TEXT NOT NULL REFERENCES drives(id) ON DELETE CASCADE,
+			snapshot_id INTEGER NOT NULL REFERENCES snapshots(id) ON DELETE CASCADE,
+			mount_path TEXT NOT NULL,
+			status TEXT NOT NULL CHECK (status IN ('running','interrupted','failed','complete')),
+			last_path TEXT NOT NULL DEFAULT '',
+			files_ok INTEGER NOT NULL DEFAULT 0,
+			files_corrupt INTEGER NOT NULL DEFAULT 0,
+			files_modified INTEGER NOT NULL DEFAULT 0,
+			files_missing INTEGER NOT NULL DEFAULT 0,
+			files_unreadable INTEGER NOT NULL DEFAULT 0,
+			files_unhashed INTEGER NOT NULL DEFAULT 0,
+			bytes_read INTEGER NOT NULL DEFAULT 0,
+			started_at INTEGER NOT NULL,
+			updated_at INTEGER NOT NULL,
+			completed_at INTEGER,
+			failure TEXT NOT NULL DEFAULT ''
+		)`,
+	`CREATE INDEX IF NOT EXISTS idx_verify_runs_drive ON verify_runs(drive_id, id DESC)`,
+	`CREATE TABLE IF NOT EXISTS verify_results (
+			run_id INTEGER NOT NULL REFERENCES verify_runs(id) ON DELETE CASCADE,
+			path TEXT NOT NULL,
+			outcome TEXT NOT NULL CHECK (outcome IN ('corrupt','modified','missing','unreadable')),
+			expected_hash TEXT NOT NULL,
+			actual_hash TEXT NOT NULL DEFAULT '',
+			expected_size INTEGER NOT NULL,
+			actual_size INTEGER,
+			expected_mtime INTEGER NOT NULL,
+			actual_mtime INTEGER,
+			message TEXT NOT NULL DEFAULT '',
+			PRIMARY KEY (run_id, path)
 		)`,
 }
 

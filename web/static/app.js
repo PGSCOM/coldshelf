@@ -199,7 +199,59 @@ async function openDrive(id, path = "") {
   $("#drive-label").href = `/api/drives/${encodeURIComponent(id)}/label.svg`;
   $("#history-panel").classList.add("hidden");
   showView("drive");
-  await Promise.all([loadEntries(path), loadSnapshots()]);
+  await Promise.all([loadEntries(path), loadSnapshots(), loadVerification()]);
+}
+
+async function loadVerification() {
+  const drive = state.selectedDrive;
+  const status = $("#verify-status");
+  const problems = $("#verify-problems");
+  problems.hidden = true;
+  problems.innerHTML = "";
+  status.textContent = "Loading…";
+  try {
+    const [run] = await api(`/api/drives/${encodeURIComponent(drive.id)}/verifications?limit=1`);
+    if (state.selectedDrive !== drive) return;
+    status.textContent = verificationSummary(run);
+    if (!run || !problemCount(run)) return;
+    const report = await api(`/api/verifications/${encodeURIComponent(run.id)}/results?limit=500`);
+    if (state.selectedDrive !== drive) return;
+    problems.innerHTML = verifyProblemsHTML(report);
+    problems.hidden = false;
+  } catch (error) {
+    status.textContent = `Could not load verifications: ${error.message}`;
+  }
+}
+
+function problemCount(run) {
+  return run.files_corrupt + run.files_modified + run.files_missing + run.files_unreadable;
+}
+
+function verificationSummary(run) {
+  if (!run) return "Never verified";
+  const problems = problemCount(run);
+  return [
+    formatDate(run.completed_at || run.updated_at), run.status, `${formatCount(run.files_ok)} OK`,
+    `${formatCount(problems)} problem${problems === 1 ? "" : "s"}`, `${formatCount(run.files_unhashed)} unhashed`,
+  ].join(" · ");
+}
+
+function problemDetail(item) {
+  if (item.message) return item.message;
+  if (item.outcome === "corrupt") return "Content changed; size and date did not.";
+  if (item.outcome !== "modified") return "";
+  if (item.actual_size !== undefined && item.actual_size !== item.expected_size) return `Size ${formatBytes(item.expected_size)} → ${formatBytes(item.actual_size)}`;
+  return "Content and modification time changed.";
+}
+
+function verifyProblemsHTML(report) {
+  const rows = report.results.map((item) => {
+    const detail = problemDetail(item);
+    const outcome = ["corrupt", "modified", "missing", "unreadable"].includes(item.outcome) ? item.outcome : "unknown";
+    return `<div class="diff-item" data-outcome="${outcome}"><strong>${escapeHTML(item.outcome)}</strong><span>${escapeHTML(item.path)}${detail ? `<small class="subtle">${escapeHTML(detail)}</small>` : ""}</span></div>`;
+  });
+  if (report.results.length < report.total) rows.push(`<p class="subtle">Showing ${report.results.length} of ${report.total} problem files.</p>`);
+  return rows.join("");
 }
 
 async function loadEntries(path = "") {

@@ -168,8 +168,12 @@ tr.clickable:hover td { background: rgba(215,255,100,.13); }
 .diff-item { padding: 8px 10px; display: grid; grid-template-columns: 75px 1fr; gap: 10px; border-top: 1px solid var(--line); font-size: 12px; }
 .diff-item strong { color: var(--rust); text-transform: uppercase; font-size: 10px; }
 .snapshot-errors { grid-column: 1 / -1; margin-top: 0; }
-.snapshot-errors span { min-width: 0; overflow-wrap: anywhere; }
-.snapshot-errors small { display: block; margin-top: 3px; }
+.snapshot-errors span, .verify-problems span { min-width: 0; overflow-wrap: anywhere; }
+.snapshot-errors small, .verify-problems small { display: block; margin-top: 3px; }
+.verify-summary { margin: -8px 0 24px; }
+.verify-summary p { margin: 0; padding: 0 10px; color: var(--muted); font-size: 12px; }
+.verify-summary p strong { margin-right: 6px; color: var(--ink); }
+.verify-problems .diff-item[data-outcome="modified"] strong { color: var(--ink-2); }
 
 .duplicate-list { margin-top: 35px; display: grid; gap: 14px; }
 .duplicate-group { padding: 20px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); }
