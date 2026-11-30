@@ -240,8 +240,35 @@ async function toggleHistory() {
   if (panel.classList.contains("hidden")) return;
   const complete = state.snapshots.filter((snapshot) => snapshot.status === "complete");
   panel.innerHTML = `<div class="panel-heading"><div><p class="eyebrow">Change memory</p><h2>Snapshot history</h2></div>${complete.length >= 2 ? '<button id="compare-latest" class="button secondary">Compare latest two</button>' : ""}</div>
-    <div class="snapshot-list">${state.snapshots.map((snapshot) => `<div class="snapshot-row"><code>#${snapshot.id}</code><div><strong>${formatDate(snapshot.completed_at || snapshot.started_at)}</strong><div class="subtle">${formatCount(snapshot.file_count)} files · ${formatBytes(snapshot.total_bytes)} · ${snapshot.error_count} read errors</div></div><span class="status-chip">${snapshot.status}</span></div>`).join("") || '<p class="subtle">No snapshots yet.</p>'}</div><div id="diff-results" class="diff-list"></div>`;
+    <div class="snapshot-list">${state.snapshots.map((snapshot) => `<div class="snapshot-row"><code>#${snapshot.id}</code><div><strong>${formatDate(snapshot.completed_at || snapshot.started_at)}</strong><div class="subtle">${formatCount(snapshot.file_count)} files · ${formatBytes(snapshot.total_bytes)} · ${snapshot.error_count > 0 ? `<button type="button" class="text-button" data-snapshot-errors="${snapshot.id}" aria-expanded="false" aria-controls="snapshot-errors-${snapshot.id}">${readErrorsLabel(snapshot.error_count)}</button>` : readErrorsLabel(0)}</div></div><span class="status-chip">${snapshot.status}</span>${snapshot.error_count > 0 ? `<div id="snapshot-errors-${snapshot.id}" class="diff-list snapshot-errors" hidden></div>` : ""}</div>`).join("") || '<p class="subtle">No snapshots yet.</p>'}</div><div id="diff-results" class="diff-list"></div>`;
   if (complete.length >= 2) $("#compare-latest").addEventListener("click", () => compareSnapshots(complete[1].id, complete[0].id));
+  panel.querySelectorAll("[data-snapshot-errors]").forEach((button) => button.addEventListener("click", () => toggleSnapshotErrors(button)));
+}
+
+function readErrorsLabel(count) {
+  return `${formatCount(count)} read error${count === 1 ? "" : "s"}`;
+}
+
+async function toggleSnapshotErrors(button) {
+  const target = document.getElementById(button.getAttribute("aria-controls"));
+  const open = button.getAttribute("aria-expanded") !== "true";
+  button.setAttribute("aria-expanded", String(open));
+  target.hidden = !open;
+  if (!open || target.dataset.loaded) return;
+  target.innerHTML = '<p class="subtle">Loading read errors…</p>';
+  try {
+    const report = await api(`/api/snapshots/${encodeURIComponent(button.dataset.snapshotErrors)}/errors?limit=200`);
+    target.innerHTML = scanErrorsHTML(report);
+    target.dataset.loaded = "true";
+  } catch (error) { target.innerHTML = `<p class="subtle">${escapeHTML(error.message)}</p>`; }
+}
+
+function scanErrorsHTML(report) {
+  const rows = report.errors.map((item) => `<div class="diff-item"><strong>${escapeHTML(item.op)}</strong><span>${escapeHTML(item.path || "(drive root)")}<small class="subtle">${escapeHTML(item.message)}</small></span></div>`);
+  if (report.errors.length < report.stored) rows.push(`<p class="subtle">Showing ${report.errors.length} of ${report.stored}. Run "coldshelf errors" with --snapshot ${report.snapshot_id} to list all.</p>`);
+  const unstored = report.error_count - report.stored;
+  if (unstored > 0) rows.push(`<p class="subtle">${readErrorsLabel(unstored)} counted without a stored path.</p>`);
+  return rows.join("");
 }
 
 async function compareSnapshots(from, to) {

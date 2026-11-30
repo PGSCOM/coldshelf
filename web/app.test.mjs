@@ -28,7 +28,8 @@ function createHarness(writeText) {
     },
     createElement() {
       return {
-        set textContent(value) { this.value = value; },
+        // Serialize like a browser text node: &, < and > are escaped.
+        set textContent(value) { this.value = String(value).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); },
         get innerHTML() { return this.value; },
       };
     },
@@ -81,4 +82,27 @@ test("copyPath selects the visible path when the API is unavailable", async () =
 
   assert.equal(harness.selectedNode(), pathNode);
   assert.equal(harness.toast.textContent, "Clipboard access is unavailable. Select the path and copy it manually.");
+});
+
+test("scanErrorsHTML escapes untrusted paths and reports unstored errors", () => {
+  const harness = createHarness();
+  const html = harness.context.scanErrorsHTML({
+    snapshot_id: 7, error_count: 3, stored: 2,
+    errors: [{ op: "hash", path: "<img src=x onerror=alert(1)>.jpg", message: "open: permission denied & more" }],
+  });
+
+  assert.ok(!html.includes("<img"));
+  assert.match(html, /&lt;img src=x onerror=alert\(1\)&gt;\.jpg/);
+  assert.match(html, /permission denied &amp; more/);
+  assert.match(html, /Showing 1 of 2\./);
+  assert.match(html, /1 read error counted without a stored path\./);
+});
+
+test("scanErrorsHTML names the drive root", () => {
+  const harness = createHarness();
+  const html = harness.context.scanErrorsHTML({ snapshot_id: 1, error_count: 1, stored: 1, errors: [{ op: "walk", path: "", message: "gone" }] });
+
+  assert.match(html, /\(drive root\)/);
+  assert.ok(!html.includes("Showing"));
+  assert.ok(!html.includes("without a stored path"));
 });

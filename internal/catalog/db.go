@@ -293,7 +293,8 @@ func preflightCatalogVersion(filename string) error {
 	if version > databaseSchemaVersion {
 		return fmt.Errorf("catalog schema version %d is newer than supported version %d", version, databaseSchemaVersion)
 	}
-	return nil
+	_, err = readPreservationVersion(check.QueryRow)
+	return err
 }
 
 var catalogSchemaStatements = []string{
@@ -379,7 +380,7 @@ var catalogSchemaStatements = []string{
 // best-effort basis. A current schema needs no write lock, so Open works while
 // another connection holds a scan's long write transaction.
 func (c *Catalog) migrate(ctx context.Context) error {
-	if err := c.inTx(ctx, "migration", migrateSchemaTx); err != nil {
+	if err := c.inTx(ctx, "migration", migrateSchemasTx); err != nil {
 		return err
 	}
 	// ponytail: a busy catalog skips stale-scan recovery and the next Open
@@ -413,7 +414,7 @@ func isBusy(err error) bool {
 // migrateCatalogTx migrates the schema and recovers stale scans inside the
 // caller's write transaction (ImportCatalog).
 func migrateCatalogTx(ctx context.Context, tx *sql.Tx) error {
-	if err := migrateSchemaTx(ctx, tx); err != nil {
+	if err := migrateSchemasTx(ctx, tx); err != nil {
 		return err
 	}
 	return recoverInterruptedScansTx(ctx, tx)

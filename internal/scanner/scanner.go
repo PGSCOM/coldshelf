@@ -55,7 +55,11 @@ var ErrRootUnavailable = errors.New("scan root is no longer available")
 
 type YieldFunc func(catalog.Entry) error
 type ProgressFunc func(Progress)
-type ErrorFunc func(path string, err error)
+
+// ErrorFunc receives a per-path read error. path is catalog-relative with '/'
+// separators, empty for the scan root itself; op is "walk" (listing a
+// directory), "stat" (reading metadata) or "hash" (reading contents).
+type ErrorFunc func(path, op string, err error)
 
 func Scan(ctx context.Context, root string, options Options, yield YieldFunc, onProgress ProgressFunc, onError ErrorFunc) (Result, error) {
 	if yield == nil {
@@ -113,11 +117,18 @@ func Scan(ctx context.Context, root string, options Options, yield YieldFunc, on
 	lastReport := started
 	// reportError counts a per-path error and aborts the walk if the root itself
 	// is gone; isolated errors under an intact root are only counted.
-	reportError := func(fullPath string, err error) error {
+	reportError := func(fullPath, op string, err error) error {
 		progress.Errors++
 		result.Errors++
 		if onError != nil {
-			onError(fullPath, err)
+			catalogPath := fullPath
+			if relative, relErr := filepath.Rel(absRoot, fullPath); relErr == nil {
+				catalogPath = filepath.ToSlash(relative)
+			}
+			if catalogPath == "." {
+				catalogPath = ""
+			}
+			onError(catalogPath, op, err)
 		}
 		return checkRoot()
 	}
@@ -127,7 +138,7 @@ func Scan(ctx context.Context, root string, options Options, yield YieldFunc, on
 			return err
 		}
 		if walkErr != nil {
-			err := reportError(fullPath, walkErr)
+			err := reportError(fullPath, "walk", walkErr)
 			if err == nil && fullPath == absRoot {
 				// The root itself could not be listed: nothing was cataloged.
 				err = fmt.Errorf("%w: %w", ErrRootUnavailable, walkErr)
@@ -165,7 +176,7 @@ func Scan(ctx context.Context, root string, options Options, yield YieldFunc, on
 
 		itemInfo, err := item.Info()
 		if err != nil {
-			return reportError(fullPath, err)
+			return reportError(fullPath, "stat", err)
 		}
 		entry.ModifiedAt = itemInfo.ModTime().UTC()
 		entry.Hidden = fileIsHidden(item.Name(), itemInfo)
@@ -180,7 +191,11 @@ func Scan(ctx context.Context, root string, options Options, yield YieldFunc, on
 			if options.HashMode != HashNone && itemInfo.Mode()&special == 0 {
 				entry.Hash, err = hashFile(ctx, fullPath, itemInfo.Size(), options.HashMode)
 				if err != nil {
-					if err := reportError(fullPath, err); err != nil {
+					// A cancelled scan is not a read error of this file.
+					if ctxErr := ctx.Err(); ctxErr != nil {
+						return ctxErr
+					}
+					if err := reportError(fullPath, "hash", err); err != nil {
 						return err
 					}
 				}

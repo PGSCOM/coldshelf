@@ -22,6 +22,7 @@ type SnapshotWriter struct {
 	directoryCount int64
 	totalBytes     int64
 	errorCount     int64
+	scanErrors     []ScanError
 	closed         bool
 	mu             sync.Mutex
 }
@@ -88,10 +89,30 @@ func (w *SnapshotWriter) Add(entry Entry) error {
 	return nil
 }
 
-func (w *SnapshotWriter) AddError() {
+// AddError counts a per-path read error and keeps it for scan_errors. path is
+// catalog-relative with '/' separators, empty for the scan root itself; op is
+// "walk", "stat" or "hash".
+func (w *SnapshotWriter) AddError(path, op string, err error) {
 	w.mu.Lock()
+	defer w.mu.Unlock()
 	w.errorCount++
-	w.mu.Unlock()
+	// ponytail: only the first MaxStoredScanErrors errors are kept in memory and
+	// stored; error_count still counts all. A dying drive can fail millions of
+	// reads, and the first errors already point at the damaged area. Spill to
+	// batched inserts if every path is ever needed.
+	if w.closed || len(w.scanErrors) >= MaxStoredScanErrors {
+		return
+	}
+	switch op {
+	case "walk", "stat", "hash":
+	default:
+		return // scan_errors accepts only these operations; it stays counted.
+	}
+	message := "unknown error"
+	if err != nil {
+		message = err.Error()
+	}
+	w.scanErrors = append(w.scanErrors, ScanError{Path: path, Op: op, Message: message})
 }
 
 func (w *SnapshotWriter) Complete() (Snapshot, error) {
@@ -102,26 +123,27 @@ func (w *SnapshotWriter) Complete() (Snapshot, error) {
 	}
 	w.closed = true
 	if err := w.insert.Close(); err != nil {
-		w.tx.Rollback()
-		w.catalog.markSnapshotFailed(context.Background(), w.snapshotID, err)
+		w.abortLocked(err)
 		return Snapshot{}, fmt.Errorf("close snapshot writer: %w", err)
+	}
+	if err := insertScanErrors(w.ctx, w.tx, w.snapshotID, w.scanErrors); err != nil {
+		w.abortLocked(err)
+		return Snapshot{}, err
 	}
 	now := time.Now().Unix()
 	if _, err := w.tx.ExecContext(w.ctx, `UPDATE snapshots SET status='complete', file_count=?,
 		directory_count=?, total_bytes=?, error_count=?, completed_at=? WHERE id=?`,
 		w.fileCount, w.directoryCount, w.totalBytes, w.errorCount, now, w.snapshotID); err != nil {
-		w.tx.Rollback()
-		w.catalog.markSnapshotFailed(context.Background(), w.snapshotID, err)
+		w.abortLocked(err)
 		return Snapshot{}, fmt.Errorf("finalize snapshot: %w", err)
 	}
 	if _, err := w.tx.ExecContext(w.ctx, `UPDATE drives SET latest_snapshot_id=?, source_path=?, updated_at=? WHERE id=?`,
 		w.snapshotID, w.sourcePath, now, w.driveID); err != nil {
-		w.tx.Rollback()
-		w.catalog.markSnapshotFailed(context.Background(), w.snapshotID, err)
+		w.abortLocked(err)
 		return Snapshot{}, fmt.Errorf("update drive snapshot: %w", err)
 	}
 	if err := w.tx.Commit(); err != nil {
-		w.catalog.markSnapshotFailed(context.Background(), w.snapshotID, err)
+		w.abortLocked(err)
 		return Snapshot{}, fmt.Errorf("commit snapshot: %w", err)
 	}
 	return w.catalog.GetSnapshot(context.Background(), w.snapshotID)
@@ -135,8 +157,26 @@ func (w *SnapshotWriter) Fail(cause error) error {
 	}
 	w.closed = true
 	_ = w.insert.Close()
+	return w.abortLocked(cause)
+}
+
+// abortLocked rolls the snapshot back, marks it failed, and only then stores
+// its read errors in a short separate transaction: inside the snapshot
+// transaction they would vanish with the rollback, and the errors of a failed
+// scan (an unplugged drive) are the ones the user most needs. Storing them is
+// best effort and never masks the original failure. The caller holds w.mu.
+func (w *SnapshotWriter) abortLocked(cause error) error {
 	_ = w.tx.Rollback()
-	return w.catalog.markSnapshotFailed(context.Background(), w.snapshotID, cause)
+	err := w.catalog.markSnapshotFailed(context.Background(), w.snapshotID, cause)
+	if w.errorCount > 0 {
+		_ = w.catalog.inTx(context.Background(), "scan error record", func(ctx context.Context, tx *sql.Tx) error {
+			if _, err := tx.ExecContext(ctx, `UPDATE snapshots SET error_count=? WHERE id=?`, w.errorCount, w.snapshotID); err != nil {
+				return err
+			}
+			return insertScanErrors(ctx, tx, w.snapshotID, w.scanErrors)
+		})
+	}
+	return err
 }
 
 func (c *Catalog) markSnapshotFailed(ctx context.Context, id int64, cause error) error {

@@ -57,7 +57,7 @@ func scanIntoCatalog(t *testing.T, c *catalog.Catalog, driveID, root string, mod
 			}
 			return nil
 		}, nil,
-		func(string, error) { writer.AddError() })
+		writer.AddError)
 	if scanErr != nil {
 		if err := writer.Fail(scanErr); err != nil {
 			t.Fatal(err)

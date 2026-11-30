@@ -168,6 +168,9 @@ tr.clickable:hover td { background: rgba(215,255,100,.13); }
 .diff-list { margin-top: 15px; max-height: 360px; overflow: auto; }
 .diff-item { padding: 8px 10px; display: grid; grid-template-columns: 75px 1fr; gap: 10px; border-top: 1px solid var(--line); font-size: 12px; }
 .diff-item strong { color: var(--rust); text-transform: uppercase; font-size: 10px; }
+.snapshot-errors { grid-column: 1 / -1; margin-top: 0; }
+.snapshot-errors span { min-width: 0; overflow-wrap: anywhere; }
+.snapshot-errors small { display: block; margin-top: 3px; }
 
 .duplicate-list { margin-top: 35px; display: grid; gap: 14px; }
 .duplicate-group { padding: 20px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); }
