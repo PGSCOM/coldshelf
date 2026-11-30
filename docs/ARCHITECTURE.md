@@ -7,7 +7,8 @@ ColdShelf is a Go executable with three boundaries: a read-only filesystem scann
 | Package | Responsibility |
 |---|---|
 | `cmd/coldshelf` | CLI parsing, OS integration, demo generation |
-| `internal/scanner` | filesystem walk, glob exclusions, quick/full fingerprints |
+| `internal/scanner` | filesystem walk, glob exclusions, quick/full fingerprints, root-loss detection |
+| `internal/verify` | read-only, resumable verification of a mounted drive against its reference snapshot |
 | `internal/catalog` | schema, migrations, snapshot writer, FTS search, diff/export queries |
 | `internal/importer` | Everything EFU parsing |
 | `internal/label` | deterministic printable SVG and QR payload |
@@ -29,6 +30,49 @@ Readers continue to see the previous complete snapshot while the new transaction
 - `entries_fts` is an external-content FTS5 index maintained by triggers. Search joins only entries belonging to each drive's latest snapshot.
 
 The schema version is stored in `metadata`. Every migration must be forward-only, transactional, and covered by a fixture created with the previous version before `v1.0.0`.
+
+## Root loss and read errors
+
+A scan keeps the identity of its root. Every read error re-checks the root
+(`os.Stat` + `os.SameFile` + listing one entry); if the root disappeared, was
+replaced or can no longer be read, the scan fails with `ErrRootUnavailable`
+and the drive keeps its previous complete snapshot. Isolated errors under an
+intact root are counted and the scan completes.
+
+Each error is stored per path with the failing operation (`walk`, `stat`,
+`hash`) in `scan_errors`: inside the snapshot transaction when the scan
+completes, and in a short transaction after the rollback when it fails, so the
+errors of a failed scan survive. An empty `hash` therefore means "not hashed";
+a failed hash has a `scan_errors` row.
+
+## Preservation tables
+
+Tables added by the preservation work are versioned under their own metadata
+key, `preservation_schema_version`, and never alter upstream tables or bump
+`schema_version`. A catalog therefore stays readable by an upstream binary.
+Opening a catalog whose schemas are current needs no write lock, so readers
+keep working while a scan holds its write transaction.
+
+- `scan_errors(snapshot_id, path, op, message)` (version 1).
+- `verify_runs` and `verify_results` (version 2): one row per verification run
+  with status, reference snapshot, resume point (`last_path`), counters and
+  bytes read; one row per non-OK file only (`corrupt`, `modified`, `missing`,
+  `unreadable`).
+
+`import-catalog` does not copy the source catalog's preservation tables.
+
+## Verification
+
+`coldshelf verify` walks the reference snapshot's fully hashed files from the
+catalog in `path` order (BINARY collation), not the filesystem, and reads them
+through `os.Root`, read-only. It commits results, counters and the resume point
+in one short transaction per batch, so an interrupted run resumes exactly where
+it stopped and a resumed run ends with the same totals as a clean one. If the
+mount is lost, the uncommitted batch is discarded and the run stops as
+`interrupted` without recording false `missing` results; it can be resumed once
+the drive is back. `--resume` only continues the drive's latest run. A file
+whose size and SHA-256 match is intact even if its modification time moved
+(for example FAT timestamps across a daylight-saving change). See [VERIFY.md](VERIFY.md).
 
 ## Path rules
 

@@ -4,8 +4,40 @@ All notable changes are documented here. ColdShelf follows semantic versioning a
 
 ## [Unreleased]
 
+### Added
+
+- `coldshelf verify DRIVE --path MOUNT [--resume] [--allow-unhashed]` re-reads every fully hashed file of a
+  mounted drive, read-only, and reports corrupt (same size and date, different
+  content), modified, missing and unreadable files against the drive's
+  reference snapshot. Runs are stored and resumable with `--resume`. It exits 0 when
+  every file was read and intact, 2 when it found problems or could not verify
+  files without a full hash (unless `--allow-unhashed`), and 1 when it failed,
+  was interrupted or refused the mount. The drive
+  view shows the last verification. See [docs/VERIFY.md](docs/VERIFY.md).
+- Scan errors are stored per path with the failing operation and survive a
+  failed scan. `coldshelf errors DRIVE` lists them, and the snapshot history
+  shows them.
+- `coldshelf backup --out FILE` writes a consistent copy of the live catalog
+  with SQLite `VACUUM INTO`, verifies it (full `integrity_check`, foreign keys,
+  schema, counts) before publishing, never overwrites an existing file, and
+  prints its SHA-256. See [docs/RECOVERY.md](docs/RECOVERY.md).
+
 ### Fixed
 
+- A scan now fails instead of publishing a partial snapshot when the drive
+  root disappears, is replaced, or stops being readable mid-scan (for example
+  an unplugged drive). Previously the errors were only counted and a snapshot
+  holding a fraction of the drive replaced the latest complete one.
+- Named pipes, sockets and device files are no longer opened for hashing.
+  Opening a FIFO blocked the scan forever, and a character device could be
+  read without end.
+- Opening a catalog whose schema is current no longer takes the write lock,
+  so `search`, `drives`, `diff` and other commands work while a scan runs
+  instead of failing with `database is locked`.
+- A malformed `Origin` header is rejected with 403 instead of panicking the
+  request handler.
+- The sidebar drive list scrolls inside its own section, so the privacy card
+  no longer covers drives once there are more than about a dozen.
 - Treat Windows hidden files as hidden. A scan only looked for a leading
   `.`, so `desktop.ini` and other FILE_ATTRIBUTE_HIDDEN files were cataloged
   as ordinary. Everything EFU imports now honor the `H` attribute too.

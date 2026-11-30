@@ -13,7 +13,7 @@ ColdShelf catalogs file names and paths, which may reveal client names, personal
 
 ### Source media
 
-The scanner uses read-only filesystem calls and optional reads for hashing. It has no source-file write, rename, move, chmod, or delete path. Symbolic links are not followed. The HTTP API rejects empty, relative, and non-directory scan paths.
+The scanner uses read-only filesystem calls and optional reads for hashing. It has no source-file write, rename, move, chmod, or delete path. Named pipes, sockets and devices are never opened. `coldshelf verify` reads through `os.Root`, read-only, so a cataloged path cannot escape the mount through `..` or symbolic links, and it never rewrites the reference hashes in the catalog. Symbolic links are not followed. The HTTP API rejects empty, relative, and non-directory scan paths.
 
 An absolute scan path is a privileged user choice, not an untrusted file name that ColdShelf confines to an application-owned folder. Cataloging any mounted directory readable by the current OS user is the product's purpose. ColdShelf therefore does not sandbox a selected root; it relies on the user's filesystem permissions and records metadata below that root only.
 
@@ -25,7 +25,9 @@ These controls reduce DNS-rebinding and malicious-web-page attacks, but they do 
 
 ### Catalog integrity
 
-SQLite foreign keys, uniqueness constraints, enumerated status checks, and atomic snapshot commits prevent a partial scan from replacing the last complete snapshot. WAL and the database files should be backed up together, or JSON export should be used for a portable logical backup.
+SQLite foreign keys, uniqueness constraints, enumerated status checks, and atomic snapshot commits prevent a failed scan from replacing the last complete snapshot. A scan also fails, rather than completing with a fraction of the drive, when its root disappears, is replaced by another directory, or stops being readable; isolated read errors under an intact root are counted and the scan completes.
+
+Back up the catalog with `coldshelf backup`, which copies a live catalog consistently, verifies the copy and never overwrites an existing file. Do not copy the database and its WAL files one by one while ColdShelf runs. JSON and CSV exports are portable views of each drive's latest snapshot, not complete backups. See [RECOVERY.md](RECOVERY.md).
 
 An imported catalog is treated as untrusted structured data. ColdShelf requires
 a closed source without WAL sidecars, opens it in immutable read-only mode,
