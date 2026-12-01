@@ -31,6 +31,10 @@ type Options struct {
 	// MaxRate limits hashing reads to this many bytes per second across the
 	// whole scan; zero means unlimited.
 	MaxRate int64
+	// Skip, when set, reports paths a resumed scan already stored. A skipped
+	// file is neither read nor yielded; a skipped directory is not yielded but
+	// is still walked, since its children may not all be stored yet.
+	Skip func(catalogPath string) (bool, error)
 }
 
 type Progress struct {
@@ -39,6 +43,7 @@ type Progress struct {
 	Directories    int64     `json:"directories"`
 	Bytes          int64     `json:"bytes"`
 	Errors         int64     `json:"errors"`
+	Skipped        int64     `json:"skipped,omitempty"`
 	StartedAt      time.Time `json:"started_at"`
 	LastReportedAt time.Time `json:"last_reported_at"`
 }
@@ -164,6 +169,18 @@ func Scan(ctx context.Context, root string, options Options, yield YieldFunc, on
 				return fs.SkipDir
 			}
 			return nil
+		}
+
+		if options.Skip != nil {
+			stored, err := options.Skip(catalogPath)
+			if err != nil {
+				return err
+			}
+			if stored {
+				progress.Skipped++
+				progress.CurrentPath = catalogPath
+				return nil
+			}
 		}
 
 		entry := catalog.Entry{

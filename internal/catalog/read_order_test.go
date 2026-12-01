@@ -8,15 +8,15 @@ import (
 	"github.com/CAOShurong/coldshelf/internal/catalog"
 )
 
-func TestOpenMigratesPreservationVersionSixCatalogToReadOrders(t *testing.T) {
+func TestOpenMigratesPreservationVersionSevenCatalogToReadOrders(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	path := filepath.Join(t.TempDir(), "preservation-v6.db")
-	createSchemaFixture(t, path, "preservation-v6.sql")
+	path := filepath.Join(t.TempDir(), "preservation-v7.db")
+	createSchemaFixture(t, path, "preservation-v7.sql")
 
 	db := openCatalog(t, path)
-	if got := metadataValue(t, path, "preservation_schema_version"); got != "10" {
-		t.Fatalf("preservation_schema_version = %q, want 10", got)
+	if got := metadataValue(t, path, "preservation_schema_version"); got != "8" {
+		t.Fatalf("preservation_schema_version = %q, want 8", got)
 	}
 	if got := metadataValue(t, path, "schema_version"); got != "2" {
 		t.Fatalf("schema_version = %q, want upstream 2 untouched", got)
@@ -25,9 +25,9 @@ func TestOpenMigratesPreservationVersionSixCatalogToReadOrders(t *testing.T) {
 	var kept int
 	if err := raw.QueryRow(`SELECT (SELECT COUNT(*) FROM verify_runs) + (SELECT COUNT(*) FROM restore_runs)
 		+ (SELECT COUNT(*) FROM projects) + (SELECT COUNT(*) FROM project_roots)`).Scan(&kept); err != nil || kept != 4 {
-		t.Fatalf("v6 rows lost: %d, %v", kept, err)
+		t.Fatalf("v7 rows lost: %d, %v", kept, err)
 	}
-	// Runs from before v10 read in path order.
+	// Runs from before v8 read in path order.
 	old, err := db.GetVerifyRun(ctx, 1)
 	if err != nil || old.ReadOrder != "path" {
 		t.Fatalf("old verify run: %#v, %v", old, err)

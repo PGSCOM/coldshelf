@@ -187,6 +187,9 @@ func checkRestoreFree(ctx context.Context, tx *sql.Tx, self int64, driveID, dest
 		now, abandonedFailure, self, driveID, dest, oldest, newest); err != nil {
 		return fmt.Errorf("interrupt abandoned restore: %w", err)
 	}
+	if err := scanHoldsDrive(ctx, tx, driveID, now, ErrRestoreBusy); err != nil {
+		return err
+	}
 	if id, updated, err := liveRunOn(ctx, tx, "verify_runs", driveID, now); err != nil {
 		return fmt.Errorf("check running verification: %w", err)
 	} else if id != 0 {
@@ -218,15 +221,19 @@ func liveRunError(kind error, what string, busyUpdated, now int64) error {
 		kind, what, age, max(wait, time.Second))
 }
 
-// liveRunOn returns the newest run of table (verify_runs or restore_runs)
+// liveRunOn returns the newest run of table (verify_runs, restore_runs or scan_runs)
 // that is running on the drive with a fresh heartbeat, or 0. Restore and
 // verify share the drive: two sequential readers would thrash one spindle.
 func liveRunOn(ctx context.Context, q interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }, table, driveID string, now int64) (id, updated int64, err error) {
 	oldest, newest := staleBounds(now)
-	err = q.QueryRowContext(ctx, `SELECT id, updated_at FROM `+table+` WHERE drive_id=? AND status='running'
-		AND NOT `+staleHeartbeat+` ORDER BY id DESC LIMIT 1`, driveID, oldest, newest).Scan(&id, &updated)
+	idColumn := "id"
+	if table == "scan_runs" {
+		idColumn = "snapshot_id"
+	}
+	err = q.QueryRowContext(ctx, `SELECT `+idColumn+`, updated_at FROM `+table+` WHERE drive_id=? AND status='running'
+		AND NOT `+staleHeartbeat+` ORDER BY `+idColumn+` DESC LIMIT 1`, driveID, oldest, newest).Scan(&id, &updated)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, 0, nil
 	}

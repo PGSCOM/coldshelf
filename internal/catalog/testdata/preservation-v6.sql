@@ -1,9 +1,10 @@
 -- Exact preservation schema version 6 (main's real DDL: Phase 1, identities and
 -- policies v3, drive_events and smart_reports v4, restore_runs and
 -- restore_items v5, projects and project_roots v6) on upstream schema version
--- 2. preservation-v5.sql plus the v6 tables. One complete scan, scan error,
--- verification, identity, policy, drive event, SMART report, restore and
--- project with one root.
+-- 2. Generated from the schema of a fresh catalog without the v7 table. One
+-- complete scan, scan error, verification, identity, policy, drive event,
+-- SMART report, restore and project, plus a scan a pre-v7 binary left
+-- 'scanning' long ago (it has no scan run).
 PRAGMA foreign_keys=OFF;
 BEGIN;
 CREATE TABLE metadata (
@@ -198,24 +199,6 @@ CREATE TABLE restore_items (
 			message TEXT NOT NULL DEFAULT '',
 			PRIMARY KEY (run_id, path)
 		);
-INSERT INTO metadata(key, value) VALUES('schema_version', '2');
-INSERT INTO drives(id, name, source_path, location, notes, tags, fingerprint, latest_snapshot_id, created_at, updated_at)
-VALUES('drv_0a0b0c0d0e0f', 'Upstream', 'E:/UPSTREAM', 'Shelf V2', 'Created from the upstream v2 schema fixture.', '["upstream"]', '', NULL, 100, 110);
-INSERT INTO snapshots(id, drive_id, source_path, status, hash_mode, file_count, directory_count, total_bytes, error_count, started_at, completed_at, failure)
-VALUES(1, 'drv_0a0b0c0d0e0f', 'E:/UPSTREAM', 'complete', 'full', 1, 0, 3, 2, 100, 110, '');
-INSERT INTO entries(snapshot_id, path, parent_path, name, extension, kind, size, modified_at, hash, hidden)
-VALUES(1, 'upstream.txt', '', 'upstream.txt', 'txt', 'file', 3, 105, 'sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad', 0);
-UPDATE drives SET latest_snapshot_id=1 WHERE id='drv_0a0b0c0d0e0f';
-INSERT INTO metadata(key, value) VALUES('preservation_schema_version', '6');
-INSERT INTO scan_errors(snapshot_id, path, op, message) VALUES(1, 'locked.txt', 'hash', 'permission denied');
-INSERT INTO verify_runs(id, drive_id, snapshot_id, mount_path, status, last_path, files_ok, bytes_read, started_at, updated_at, completed_at)
-VALUES(1, 'drv_0a0b0c0d0e0f', 1, '/mnt/upstream', 'complete', 'upstream.txt', 1, 3, 200, 210, 210);
-INSERT INTO device_identities(drive_id, kind, value, first_seen, last_seen) VALUES('drv_0a0b0c0d0e0f', 'fs_uuid', 'f1e2d3c4', 200, 210);
-INSERT INTO drive_policies(drive_id, site, media_type, verify_every_days) VALUES('drv_0a0b0c0d0e0f', 'offsite', 'hdd', 180);
-INSERT INTO drive_events(drive_id, kind, at, detail) VALUES('drv_0a0b0c0d0e0f', 'verified', 210, '{"summary":"verified"}');
-INSERT INTO smart_reports(drive_id, captured_at, passed, raw_json) VALUES('drv_0a0b0c0d0e0f', 220, 1, '{}');
-INSERT INTO restore_runs(id, drive_id, snapshot_id, mount_path, dest_path, status, last_path, files_restored, bytes_written, started_at, updated_at, completed_at)
-VALUES(1, 'drv_0a0b0c0d0e0f', 1, '/mnt/upstream', '/srv/restored', 'complete', 'upstream.txt', 1, 3, 300, 310, 310);
 CREATE TABLE projects (
 			id TEXT PRIMARY KEY,
 			name TEXT NOT NULL COLLATE NOCASE UNIQUE,
@@ -234,6 +217,25 @@ CREATE TABLE project_roots (
 			role TEXT NOT NULL DEFAULT 'master' CHECK (role IN ('master','copy','export','reference')),
 			PRIMARY KEY (project_id, drive_id, path)
 		);
-INSERT INTO projects(id, name, created_at, updated_at) VALUES('prj_0a0b0c0d0e0f', 'Old project', 400, 400);
+INSERT INTO metadata(key, value) VALUES('schema_version', '2');
+INSERT INTO drives(id, name, source_path, location, notes, tags, fingerprint, latest_snapshot_id, created_at, updated_at)
+VALUES('drv_0a0b0c0d0e0f', 'Upstream', 'E:/UPSTREAM', 'Shelf V2', 'Created from the upstream v2 schema fixture.', '["upstream"]', '', NULL, 100, 110);
+INSERT INTO snapshots(id, drive_id, source_path, status, hash_mode, file_count, directory_count, total_bytes, error_count, started_at, completed_at, failure)
+VALUES(1, 'drv_0a0b0c0d0e0f', 'E:/UPSTREAM', 'complete', 'full', 1, 0, 3, 2, 100, 110, '');
+INSERT INTO entries(snapshot_id, path, parent_path, name, extension, kind, size, modified_at, hash, hidden)
+VALUES(1, 'upstream.txt', '', 'upstream.txt', 'txt', 'file', 3, 105, 'sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad', 0);
+UPDATE drives SET latest_snapshot_id=1 WHERE id='drv_0a0b0c0d0e0f';
+INSERT INTO metadata(key, value) VALUES('preservation_schema_version', '6');
+INSERT INTO scan_errors(snapshot_id, path, op, message) VALUES(1, 'locked.txt', 'hash', 'permission denied');
+INSERT INTO verify_runs(id, drive_id, snapshot_id, mount_path, status, last_path, files_ok, bytes_read, started_at, updated_at, completed_at)
+VALUES(1, 'drv_0a0b0c0d0e0f', 1, '/mnt/upstream', 'complete', 'upstream.txt', 1, 3, 200, 210, 210);
+INSERT INTO device_identities(drive_id, kind, value, first_seen, last_seen) VALUES('drv_0a0b0c0d0e0f', 'fs_uuid', 'f1e2d3c4', 200, 210);
+INSERT INTO drive_policies(drive_id, site, media_type, verify_every_days) VALUES('drv_0a0b0c0d0e0f', 'offsite', 'hdd', 180);
+INSERT INTO drive_events(drive_id, kind, at, detail) VALUES('drv_0a0b0c0d0e0f', 'verified', 210, '{"summary":"verified"}');
+INSERT INTO smart_reports(drive_id, captured_at, passed, raw_json) VALUES('drv_0a0b0c0d0e0f', 220, 1, '{}');
+INSERT INTO restore_runs(id, drive_id, snapshot_id, mount_path, dest_path, status, last_path, files_restored, bytes_written, started_at, updated_at, completed_at)
+VALUES(1, 'drv_0a0b0c0d0e0f', 1, '/mnt/upstream', '/srv/restored', 'complete', 'upstream.txt', 1, 3, 300, 310, 310);
+INSERT INTO projects(id, name, created_at, updated_at) VALUES('prj_0a0b0c0d0e0f', 'Archive', 400, 400);
 INSERT INTO project_roots(project_id, drive_id, path, role) VALUES('prj_0a0b0c0d0e0f', 'drv_0a0b0c0d0e0f', '', 'master');
+INSERT INTO snapshots(id, drive_id, source_path, status, hash_mode, started_at) VALUES(2, 'drv_0a0b0c0d0e0f', 'E:/UPSTREAM', 'scanning', 'none', 1764800000);
 COMMIT;

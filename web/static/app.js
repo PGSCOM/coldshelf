@@ -771,10 +771,12 @@ async function pollJob(id) {
       if (drive) openDrive(drive.id);
       return;
     }
-    if (job.status === "failed") {
+    if (job.status === "failed" || job.status === "interrupted") {
       $("#start-scan").disabled = false;
       $("#scan-progress").classList.add("hidden");
-      showToast(job.cancel_requested ? "Scan stopped. The drive keeps its last complete snapshot." : `Scan failed: ${job.error}`);
+      showToast(job.status === "interrupted"
+        ? "Scan stopped. What it read is kept: continue it with coldshelf scan --resume. The drive keeps its last complete snapshot."
+        : `Scan failed: ${job.error}`);
       return;
     }
     setTimeout(() => pollJob(id), 500);
