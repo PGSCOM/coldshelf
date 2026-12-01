@@ -126,6 +126,21 @@ kbd { min-width: 25px; padding: 2px 6px; border: 1px solid currentColor; border-
 .field-note > p:not(.eyebrow) { position: relative; color: #4c5c29; line-height: 1.6; font-size: 14px; }
 .field-note .text-button { position: absolute; left: 28px; bottom: 25px; font-size: 12px; }
 
+.care-row { margin-top: 45px; display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+.care-panel { min-width: 0; padding: 25px; }
+.care-panel .panel-heading { align-items: baseline; flex-wrap: wrap; gap: 6px 20px; }
+.due-list, .copies-list { margin: 22px 0 0; padding: 0; list-style: none; display: grid; gap: 12px; font-size: 13px; }
+.due-list li { display: grid; grid-template-columns: minmax(90px, 38%) 1fr; gap: 14px; align-items: baseline; color: var(--muted); }
+.due-list li.urgent span { color: var(--rust); font-weight: 700; }
+.due-list .text-button, .copies-list .text-button { padding: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; font-size: 13px; }
+.copies-list > div { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 14px; align-items: baseline; }
+.copies-list dt { min-width: 0; color: var(--ink-2); }
+.copies-list dd { margin: 0; color: var(--muted); font-variant-numeric: tabular-nums; text-align: right; }
+.copies-list > .alarm dd { color: var(--rust); font-weight: 700; }
+.due-list .care-empty, .copies-list .care-empty { display: block; color: var(--muted); }
+.copies-list .care-empty dd { margin-top: 4px; text-align: left; }
+.verify-summary .alarm { color: var(--rust); font-weight: 700; }
+
 .page-heading { max-width: 900px; }
 .page-heading h1 { font-size: clamp(43px, 5vw, 70px); }
 .search-stage { height: 78px; margin: 42px 0 20px; display: grid; grid-template-columns: 45px 1fr; align-items: center; padding: 0 22px; border: 2px solid var(--ink); border-radius: 16px; background: var(--surface); box-shadow: 7px 7px 0 var(--acid); }
@@ -238,7 +253,7 @@ tr.clickable:hover td { background: rgba(215,255,100,.13); }
   .metrics { grid-template-columns: repeat(2, 1fr); }
   .metric:nth-child(2) { border-right: 0; }
   .metric:nth-child(-n+2) { border-bottom: 1px solid var(--line); }
-  .dashboard-lower { grid-template-columns: 1fr; }
+  .dashboard-lower, .care-row { grid-template-columns: 1fr; }
   .field-note { min-height: 300px; }
 }
 

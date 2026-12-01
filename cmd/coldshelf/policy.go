@@ -106,19 +106,26 @@ func policyCommand(args []string, stdout, stderr io.Writer) error {
 			return err
 		}
 		if !current.Retired() {
-			onlyHere, err := onlyOnDrive(ctx, c, drive.ID)
+			risk, err := driveRisk(ctx, c, drive.ID)
 			if err != nil {
 				return err
 			}
+			loses := fmt.Sprintf("%s contents (%s) have no other valid copy, and %s files (%s) have no full SHA-256, so their other copies are unknown",
+				formatThousands(risk.OnlyHere.Contents), humanBytes(risk.OnlyHere.Bytes), formatThousands(risk.Unknown.Files), humanBytes(risk.Unknown.Bytes))
 			if !options.confirmed {
+				if options.json {
+					return json.NewEncoder(stdout).Encode(struct {
+						DryRun bool                    `json:"dry_run"`
+						Risk   catalog.DriveRedundancy `json:"risk"`
+					}{true, risk})
+				}
 				fmt.Fprintf(stdout, "Dry run: nothing changed. Retiring %s stops counting it as a copy and removes it from 'coldshelf due'.\n", drive.Name)
-				fmt.Fprintf(stdout, "%s contents (%s) have no other valid copy and would have none.\n", formatThousands(onlyHere.Contents), humanBytes(onlyHere.Bytes))
+				fmt.Fprintf(stdout, "On this drive, %s.\n", loses)
 				fmt.Fprintln(stdout, "Run again with --yes to retire it. Retiring never deletes anything.")
 				return nil
 			}
-			if onlyHere.Contents > 0 {
-				fmt.Fprintf(stderr, "Warning: %s contents (%s) of %s now have no valid copy; see 'coldshelf redundancy'.\n",
-					formatThousands(onlyHere.Contents), humanBytes(onlyHere.Bytes), drive.Name)
+			if risk.OnlyHere.Contents > 0 || risk.Unknown.Files > 0 {
+				fmt.Fprintf(stderr, "Warning: retired %s; on it, %s. See 'coldshelf redundancy'.\n", drive.Name, loses)
 			}
 		}
 	}
@@ -138,18 +145,20 @@ func policyCommand(args []string, stdout, stderr io.Writer) error {
 	return nil
 }
 
-// onlyOnDrive totals the contents whose only valid copy is on driveID.
-func onlyOnDrive(ctx context.Context, c *catalog.Catalog, driveID string) (catalog.Totals, error) {
+// driveRisk is what retiring driveID would leave without a counted copy.
+// ponytail: runs the whole redundancy report (seconds per million files);
+// fine for a one-off dry run.
+func driveRisk(ctx context.Context, c *catalog.Catalog, driveID string) (catalog.DriveRedundancy, error) {
 	report, err := c.Redundancy(ctx, 2, 1)
 	if err != nil {
-		return catalog.Totals{}, err
+		return catalog.DriveRedundancy{}, err
 	}
 	for _, item := range report.PerDrive {
 		if item.Drive.ID == driveID {
-			return item.OnlyHere, nil
+			return item, nil
 		}
 	}
-	return catalog.Totals{}, nil
+	return catalog.DriveRedundancy{}, nil
 }
 
 func printPolicy(w io.Writer, schedule catalog.DriveDue) {

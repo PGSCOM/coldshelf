@@ -73,6 +73,14 @@ func TestPolicyCommand(t *testing.T) {
 	if code != 0 || !strings.Contains(out, "Dry run") || !strings.Contains(out, "1 contents") {
 		t.Fatalf("retire dry run: exit %d\n%s", code, out)
 	}
+	out, code = runCLI(t, "policy", "Solo", "--retire", "--json", "--db", dbPath)
+	var dryRun struct {
+		DryRun bool                    `json:"dry_run"`
+		Risk   catalog.DriveRedundancy `json:"risk"`
+	}
+	if code != 0 || json.Unmarshal([]byte(out), &dryRun) != nil || !dryRun.DryRun || dryRun.Risk.OnlyHere.Contents != 1 {
+		t.Fatalf("retire dry run JSON: exit %d\n%s", code, out)
+	}
 	if out, _ = runCLI(t, "policy", "Solo", "--db", dbPath); !strings.Contains(out, "Retired:       no") {
 		t.Fatalf("dry run retired the drive:\n%s", out)
 	}

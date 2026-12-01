@@ -81,6 +81,17 @@
           </div>
           <div id="drive-grid" class="drive-grid" aria-live="polite"></div>
 
+          <div class="care-row">
+            <section class="panel care-panel" aria-labelledby="due-title">
+              <div class="panel-heading"><h2 id="due-title">Due for verification</h2><span class="subtle" id="due-summary">Checking…</span></div>
+              <ul id="due-list" class="due-list"></ul>
+            </section>
+            <section class="panel care-panel" aria-labelledby="copies-title">
+              <div class="panel-heading"><h2 id="copies-title">Copies</h2><span class="subtle" id="copies-summary">Counting…</span></div>
+              <dl id="copies-list" class="copies-list"></dl>
+            </section>
+          </div>
+
           <div class="dashboard-lower">
             <section class="panel distribution-panel">
               <div class="panel-heading"><div><p class="eyebrow">Storage map</p><h2>What takes up space</h2></div><span class="subtle">Latest snapshots</span></div>
@@ -121,6 +132,7 @@
             <p><strong>SMART</strong> <span id="smart-status">Never read</span></p>
             <p><strong>Recent events</strong> <span id="events-status" class="events-status">None recorded yet</span></p>
             <p><strong>Last verification</strong> <span id="verify-status">Never verified</span></p>
+            <p><strong>Policy</strong> <span id="policy-status">Loading…</span></p>
             <form id="verify-form" class="verify-form" hidden>
               <label class="verify-mount"><span>Mounted at</span><input id="verify-mount" name="mount_path" required autocomplete="off" spellcheck="false" placeholder="/media/archive-01 or E:\" /></label>
               <button type="submit" class="button primary" id="verify-start">Verify drive</button>

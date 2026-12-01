@@ -271,3 +271,49 @@ test("eventsSummary puts one event per line", () => {
   assert.match(lines[0], / · Verification 2 complete/);
   assert.match(lines[1], / · scanned$/);
 });
+
+test("policySummary states the cadence, the next date and retirement", () => {
+  const { policySummary } = createHarness().context;
+  const schedule = {
+    policy: { site: "offsite", media_type: "hdd", verify_every_days: null, purchased_on: "2019-03-01" },
+    cadence_days: 180, cadence_source: "aged", due_at: "2026-06-01T00:00:00Z", reasons: ["overdue"],
+  };
+  assert.match(policySummary(schedule), /^Off-site · HDD · Verify every 180 days \(drive over 5 years old\) · Bought 2019-03-01 · Overdue since /);
+  assert.match(policySummary({ ...schedule, due_at: undefined, reasons: ["never_verified"] }), /Never verified completely$/);
+  const retired = policySummary({ ...schedule, policy: { ...schedule.policy, retired_at: "2026-01-02T00:00:00Z" } });
+  assert.match(retired, /^Off-site · HDD · Retired .*, no longer counts as a copy$/);
+  assert.doesNotMatch(retired, /Verify every/);
+});
+
+test("dueText lists the most urgent reason first", () => {
+  const { dueText, dueUrgent } = createHarness().context;
+  const item = { reasons: ["overdue", "unfinished", "problems"], last_complete_problems: 1, latest_run: { status: "interrupted" }, due_at: "2026-06-01T00:00:00Z" };
+  assert.match(dueText(item), /^1 problem file found · Last run interrupted, resume it · Overdue since /);
+  assert.equal(dueText({ reasons: ["never_verified"] }), "Never verified");
+  assert.equal(dueUrgent(item), true);
+  assert.equal(dueUrgent({ reasons: ["due_soon"] }), false);
+});
+
+test("copiesRows flags single copies and names the biggest single points of failure", () => {
+  const { copiesRows } = createHarness().context;
+  const totals = (contents, files, bytes) => ({ contents, files, bytes });
+  const report = {
+    min_copies: 2, drives: 3, offsite_drives: 1,
+    hashed: totals(10, 14, 5000), single_copy: totals(3, 4, 300), no_valid_copy: totals(0, 0, 0),
+    three_two_one: { met: totals(2, 6, 20) }, unknown: totals(0, 1, 7),
+    per_drive: [
+      { drive: { id: "drv_a", name: "A" }, only_here: totals(1, 1, 10) },
+      { drive: { id: "drv_b", name: "B" }, only_here: totals(2, 3, 290) },
+      { drive: { id: "drv_c", name: "C" }, only_here: totals(0, 0, 0) },
+    ],
+  };
+  const rows = copiesRows(report);
+  assert.deepEqual(Array.from(rows, (row) => row.label), ["One copy only", "3-2-1 met", "Unknown, no SHA-256", "Only on B", "Only on A"]);
+  assert.equal(rows[0].alarm, true);
+  assert.equal(rows[0].value, "4 files · 300 B");
+  assert.equal(rows[1].value, "2 of 10 contents");
+  assert.equal(rows[3].driveId, "drv_b");
+  const withLost = copiesRows({ ...report, no_valid_copy: totals(1, 0, 500) });
+  assert.equal(withLost[1].label, "No valid copy");
+  assert.equal(copiesRows({ ...report, hashed: totals(0, 0, 0), unknown: totals(0, 0, 0) }).length, 0);
+});
