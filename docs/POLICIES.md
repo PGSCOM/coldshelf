@@ -25,6 +25,8 @@ coldshelf policy "Archive 03" --unretire
 | retired | date | not retired | a retired drive is never due and never counts as a copy |
 
 Retiring changes no file and deletes no catalog row; `--unretire` undoes it.
+To retire a drive whose contents were moved to a new one, `coldshelf migrate
+retire` checks the move first; see [MIGRATION.md](MIGRATION.md).
 Both are recorded in the drive's events (`coldshelf events`).
 Because it makes data look less protected, `--retire` without `--yes` is a dry
 run that shows how many contents would drop below 2 copies, how many would

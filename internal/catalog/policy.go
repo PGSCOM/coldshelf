@@ -51,7 +51,23 @@ type PolicyPatch struct {
 	VerifyEveryDays *int
 	PurchasedOn     *string
 	Retired         *bool
+	// ReplacedBy names the drive that holds the retired drive's contents;
+	// it is recorded in the retired event.
+	ReplacedBy *Replacement
 }
+
+// Replacement is the migration a retirement rests on: the new drive and the
+// two latest snapshots the migration check compared. The retirement is
+// refused when either drive was rescanned since.
+type Replacement struct {
+	Drive       DriveRef
+	OldSnapshot int64
+	NewSnapshot int64
+}
+
+// ErrMigrationStale refuses a retirement whose migration check no longer
+// describes the latest snapshots.
+var ErrMigrationStale = errors.New("a drive was rescanned since the migration check; run it again")
 
 const policyColumns = `COALESCE(p.site,'onsite'), COALESCE(p.media_type,'hdd'), p.verify_every_days,
 	COALESCE(p.purchased_on,''), COALESCE(p.retired_at,0)`
@@ -147,6 +163,16 @@ func (c *Catalog) SetDrivePolicy(ctx context.Context, driveID string, patch Poli
 			policy.PurchasedOn = *patch.PurchasedOn
 		}
 		wasRetired := policy.Retired()
+		if r := patch.ReplacedBy; r != nil {
+			var oldLatest, newLatest sql.NullInt64
+			if err := tx.QueryRowContext(ctx, `SELECT (SELECT latest_snapshot_id FROM drives WHERE id=?), (SELECT latest_snapshot_id FROM drives WHERE id=?)`,
+				driveID, r.Drive.ID).Scan(&oldLatest, &newLatest); err != nil {
+				return fmt.Errorf("read latest snapshots: %w", err)
+			}
+			if oldLatest.Int64 != r.OldSnapshot || newLatest.Int64 != r.NewSnapshot {
+				return ErrMigrationStale
+			}
+		}
 		switch {
 		case patch.Retired == nil:
 		case !*patch.Retired:
@@ -171,6 +197,10 @@ func (c *Catalog) SetDrivePolicy(ctx context.Context, driveID string, patch Poli
 			return fmt.Errorf("store drive policy: %w", err)
 		}
 		switch {
+		case policy.Retired() && !wasRetired && patch.ReplacedBy != nil:
+			return insertDriveEvent(ctx, tx, driveID, EventRetired, "Retired: replaced by "+patch.ReplacedBy.Drive.Name+"; no longer counts as a copy",
+				map[string]any{"replaced_by": patch.ReplacedBy.Drive.ID, "replaced_by_name": patch.ReplacedBy.Drive.Name,
+					"old_snapshot": patch.ReplacedBy.OldSnapshot, "new_snapshot": patch.ReplacedBy.NewSnapshot})
 		case policy.Retired() && !wasRetired:
 			return insertDriveEvent(ctx, tx, driveID, EventRetired, "Retired: no longer counts as a copy", nil)
 		case wasRetired && !policy.Retired():
