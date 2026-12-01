@@ -5,6 +5,7 @@ proves the move before the old drive stops counting as a copy. Nothing is
 ever deleted, renamed or overwritten, on either drive.
 
 ```console
+coldshelf scan /mnt/archive03 --drive "Archive 03" --hash full  # fresh scan of OLD
 mkdir /mnt/new/archive03                                       # NEW_MOUNT, or a folder on it
 coldshelf migrate copy "Archive 03" --path /mnt/archive03 --dest /mnt/new/archive03
 coldshelf scan /mnt/new/archive03 --name "Archive 03b" --hash full
@@ -13,6 +14,15 @@ coldshelf migrate check "Archive 03" "Archive 03b"
 coldshelf migrate retire "Archive 03" --replaced-by "Archive 03b"         # dry run
 coldshelf migrate retire "Archive 03" --replaced-by "Archive 03b" --yes
 ```
+
+## 0. Rescan the old drive
+
+Copy and check both work from the old drive's latest *catalog* snapshot:
+files added after that scan are never copied and the check cannot see them.
+Rescan it right before the copy with
+`coldshelf scan OLD_MOUNT --drive OLD --hash full`; `migrate check` prints
+the date of the scan it compares. The scan must report no read errors (see
+step 3).
 
 ## 1. Copy
 
@@ -49,6 +59,11 @@ drive is:
 | different | at the same path with another SHA-256 |
 | unhashed old | no SHA-256 in the old drive's catalog: cannot be verified |
 | unhashed new | on the new drive without a SHA-256: scan it with `--hash full` |
+| unreadable old | the old drive's scan could not read this path (often a whole directory, so its files are in no snapshot): fix the cause, rescan the old drive |
+
+Any read error in the old drive's scan fails the check, even when every
+cataloged file is verified: what the scan could not read was never copied.
+Read errors on the new drive show up as missing or unhashed new files.
 
 Only SHA-256 values count; size and date never prove a copy. Directories,
 symbolic links and files only on the new drive are ignored. The check also
@@ -67,7 +82,8 @@ disk is accepted.
 
 `migrate retire OLD --replaced-by NEW` is a dry run: it runs the check and
 says what would change. With `--yes` it runs the check again and refuses
-(exit 2) unless it passes; then it marks the old drive retired, exactly like
+(exit 2) unless it passes, and refuses if either drive is rescanned between
+that check and the change; then it marks the old drive retired, exactly like
 `coldshelf policy OLD --retire --yes`, and records a `retired` event naming
 the new drive (`replaced_by` in `coldshelf events OLD --json`). A retired
 drive no longer counts as a copy and is never due for verification.

@@ -127,6 +127,10 @@ func (r migrateCheckResult) problem() error {
 	if r.Passed {
 		return nil
 	}
+	if r.ReadErrorsOld > 0 {
+		return problemsFoundError{fmt.Sprintf("%s's latest scan has %s read error(s): files it could not read were never cataloged, so nothing proves they are on %s; fix the cause and rescan %s",
+			r.Old.Name, formatThousands(r.ReadErrorsOld), r.New.Name, r.Old.Name)}
+	}
 	if r.Files == 0 {
 		return problemsFoundError{fmt.Sprintf("%s has no files in its latest scan: nothing to verify", r.Old.Name)}
 	}
@@ -139,12 +143,17 @@ func printMigrationCheck(w io.Writer, r migrateCheckResult) {
 	if r.AnyPath {
 		match = "same path, or same SHA-256 anywhere"
 	}
-	fmt.Fprintf(w, "Migration check: %s (snapshot %d) -> %s (snapshot %d), %s\n", r.Old.Name, r.OldSnapshot, r.New.Name, r.NewSnapshot, match)
+	fmt.Fprintf(w, "Migration check: %s (snapshot %d, scanned %s) -> %s (snapshot %d), %s\n", r.Old.Name, r.OldSnapshot,
+		r.OldScannedAt.Local().Format("2006-01-02 15:04"), r.New.Name, r.NewSnapshot, match)
 	fmt.Fprintf(w, "  Files:         %s (%s)\n", formatThousands(r.Files), humanBytes(r.Bytes))
 	fmt.Fprintf(w, "  Verified:      %s (same SHA-256 on %s)\n", formatThousands(r.Verified), r.New.Name)
 	fmt.Fprintf(w, "  Missing:       %s (not on %s)\n", formatThousands(r.Missing), r.New.Name)
 	fmt.Fprintf(w, "  Different:     %s (another SHA-256 on %s)\n", formatThousands(r.Different), r.New.Name)
 	fmt.Fprintf(w, "  Unhashed old:  %s (no SHA-256 on %s: cannot verify; rescan it with --hash full)\n", formatThousands(r.UnhashedOld), r.Old.Name)
+	if r.ReadErrorsOld > 0 {
+		fmt.Fprintf(w, "  Read errors:   %s on %s's scan (unreadable_old: their files are in no snapshot; fix the cause and rescan %s)\n",
+			formatThousands(r.ReadErrorsOld), r.Old.Name, r.Old.Name)
+	}
 	fmt.Fprintf(w, "  Unhashed new:  %s (no SHA-256 on %s: rescan it with --hash full)\n", formatThousands(r.UnhashedNew), r.New.Name)
 	for _, item := range r.Problems {
 		fmt.Fprintf(w, "  %-13s  %q\n", item.Outcome, item.Path)
@@ -233,7 +242,7 @@ func migrateRetireCommand(args []string, stdout, stderr io.Writer) error {
 		}
 		return result.problem()
 	}
-	replacedBy := result.New
+	replacedBy := catalog.Replacement{Drive: result.New, OldSnapshot: result.OldSnapshot, NewSnapshot: result.NewSnapshot}
 	retired := true
 	if _, err := c.SetDrivePolicy(ctx, result.Old.ID, catalog.PolicyPatch{Retired: &retired, ReplacedBy: &replacedBy}); err != nil {
 		return err

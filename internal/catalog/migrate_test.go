@@ -93,3 +93,29 @@ func TestMigrationCheck(t *testing.T) {
 		t.Fatalf("empty old drive: %v %+v", err, report)
 	}
 }
+
+// A retirement refuses when either drive was rescanned after the check.
+func TestRetireReplacementMustBeCurrent(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db := openCatalog(t, filepath.Join(t.TempDir(), "catalog.db"))
+	var drives []catalog.Drive
+	var snapshots []int64
+	for _, name := range []string{"Old", "New"} {
+		created, err := db.CreateDrive(ctx, catalog.NewDrive{Name: name})
+		if err != nil {
+			t.Fatal(err)
+		}
+		drives = append(drives, created)
+		snapshots = append(snapshots, writeSnapshot(t, db, created.ID, []catalog.Entry{entryIn("", "a", "sha256:a", 1)}).ID)
+	}
+	retired := true
+	replacement := catalog.Replacement{Drive: catalog.DriveRef{ID: drives[1].ID, Name: "New"}, OldSnapshot: snapshots[0], NewSnapshot: snapshots[1]}
+	writeSnapshot(t, db, drives[1].ID, []catalog.Entry{entryIn("", "a", "quick:a", 1)})
+	if _, err := db.SetDrivePolicy(ctx, drives[0].ID, catalog.PolicyPatch{Retired: &retired, ReplacedBy: &replacement}); !errors.Is(err, catalog.ErrMigrationStale) {
+		t.Fatalf("stale: %v", err)
+	}
+	if policy, _ := db.GetDrivePolicy(ctx, drives[0].ID); policy.Retired() {
+		t.Fatal("retired on a stale check")
+	}
+}

@@ -94,3 +94,39 @@ func assertRetired(t *testing.T, dbPath, drive string, want bool) {
 		t.Fatalf("%s retired=%v, want %v\n%s", drive, got, want, out)
 	}
 }
+
+// A directory OLD's scan could not read is in no snapshot: the check must
+// not pass, and retire must refuse, even though every cataloged file is on NEW.
+func TestMigrateCheckFailsOnOldReadErrors(t *testing.T) {
+	t.Parallel()
+	if os.Geteuid() == 0 {
+		t.Skip("root reads unreadable directories")
+	}
+	dbPath := filepath.Join(t.TempDir(), "catalog.db")
+	oldRoot := filepath.Join(t.TempDir(), "Old")
+	locked := filepath.Join(oldRoot, "locked")
+	if err := os.MkdirAll(locked, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for path, content := range map[string]string{filepath.Join(oldRoot, "a.txt"): "alpha", filepath.Join(locked, "b.txt"): "bravo"} {
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Chmod(locked, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(locked, 0o755) })
+	if _, code := runCLI(t, "scan", oldRoot, "--name", "Old", "--hash", "full", "--db", dbPath); code != 0 {
+		t.Fatalf("scan old: exit %d", code)
+	}
+	scanTree(t, dbPath, "New", "full", map[string]string{"a.txt": "alpha"})
+	out, code := runCLI(t, "migrate", "check", "Old", "New", "--db", dbPath)
+	if code != 2 || !strings.Contains(out, "Read errors:   1") || !strings.Contains(out, `unreadable_old  "locked"`) || strings.Contains(out, "Every file") {
+		t.Fatalf("check with read errors: exit %d\n%s", code, out)
+	}
+	if _, code := runCLI(t, "migrate", "retire", "Old", "--replaced-by", "New", "--yes", "--db", dbPath); code != 2 {
+		t.Fatalf("retire with read errors: exit %d", code)
+	}
+	assertRetired(t, dbPath, "Old", false)
+}
