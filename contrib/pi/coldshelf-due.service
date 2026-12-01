@@ -1,0 +1,27 @@
+# Lists the drives due for verification into the journal
+# ('journalctl -u coldshelf-due'). Started by coldshelf-due.timer.
+[Unit]
+Description=ColdShelf drives due for verification
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/coldshelf due --within 30 --db /var/lib/coldshelf/catalog.db
+# Exit 2 means "some drives are due", which is the report, not a failure.
+SuccessExitStatus=2
+User=coldshelf
+Group=coldshelf
+StateDirectory=coldshelf
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service

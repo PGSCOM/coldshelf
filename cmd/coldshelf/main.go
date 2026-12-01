@@ -88,6 +88,8 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return policyCommand(args[1:], stdout, stderr)
 	case "due":
 		return dueCommand(args[1:], stdout, stderr)
+	case "auto":
+		return autoCommand(args[1:], stdout, stderr)
 	case "redundancy":
 		return redundancyCommand(args[1:], stdout, stderr)
 	case "project":
@@ -161,6 +163,7 @@ Usage:
   coldshelf events DRIVE [--limit N] [--json]
   coldshelf policy DRIVE [--site S] [--media M] [--verify-every-days N|default] [--purchased YYYY-MM-DD] [--retire --yes | --unretire] [--json]
   coldshelf due [--within DAYS] [--json]
+  coldshelf auto (--mount PATH | --device /dev/sdXN) [--smart [--smart-type sat]] [--verify-due] [--max-rate RATE] [--hook EXE]... [--hooks-dir DIR]
   coldshelf redundancy [--min-copies N] [--limit N] [--allow-unhashed] [--json]
   coldshelf project create|list|show|add-root|remove-root|delete ... (coldshelf project for details)
   coldshelf label DRIVE [--out label.svg]
@@ -179,7 +182,9 @@ found corrupt, modified, missing or unreadable files, or files without a full
 hash (unless --allow-unhashed), and 1 when it was interrupted or refused.
 See docs/VERIFY.md. restore uses the same exit statuses; it never replaces or
 changes an existing file. See docs/RESTORE.md. migrate check exits 0 only
-when every file of OLD is on NEW with the same SHA-256; see docs/MIGRATION.md.`)
+when every file of OLD is on NEW with the same SHA-256; see docs/MIGRATION.md.
+auto is for a box that runs when a drive is plugged in; it never mounts
+anything. See docs/AUTOMATION.md.`)
 }
 
 type serveOptions struct {

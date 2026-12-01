@@ -4,8 +4,10 @@ package devicetest
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -19,7 +21,9 @@ func FakeHost(t testing.TB, uuids map[string]string) string {
 	root := t.TempDir()
 	mountinfo := ""
 	minors := map[string]int{}
-	for mount, uuid := range uuids {
+	// Sorted, so the device names (sdz1, sdz2, ...) are deterministic.
+	for _, mount := range slices.Sorted(maps.Keys(uuids)) {
+		uuid := uuids[mount]
 		minor, known := minors[uuid]
 		if !known {
 			minor = len(minors) + 1
