@@ -39,34 +39,14 @@ func Identify(mount string) ([]Identity, error) {
 // mount point, follows device-mapper layers (LUKS, LVM) down to the disk, and
 // collects the /dev/disk/by-* names and sysfs serials of each layer.
 func identifyAt(root, mount string) ([]Identity, error) {
-	majmin, source, err := findMount(filepath.Join(root, "proc", "self", "mountinfo"), mount)
-	if err != nil || majmin == "" {
+	chain, disk, err := blockChain(root, mount)
+	if err != nil || len(chain) == 0 {
 		return nil, err
 	}
 	block := func(parts ...string) string {
 		return filepath.Join(append([]string{root, "sys", "class", "block"}, parts...)...)
 	}
-	// /sys/dev/block knows real block devices; FUSE (ntfs-3g) and btrfs
-	// report an anonymous device number, so fall back to the mount source.
-	name := filepath.Base(readLink(filepath.Join(root, "sys", "dev", "block", majmin)))
-	if name == "." && strings.HasPrefix(source, "/dev/") {
-		name = filepath.Base(cmp.Or(readLink(filepath.Join(root, source)), source))
-	}
-	if name == "." {
-		return nil, nil // tmpfs, network shares, ...: no physical identity
-	}
-	chain := []string{name}
-	for len(chain) < 8 {
-		slaves, _ := os.ReadDir(block(chain[len(chain)-1], "slaves"))
-		if len(slaves) != 1 {
-			break
-		}
-		chain = append(chain, slaves[0].Name())
-	}
-	disk := chain[len(chain)-1]
-	if _, err := os.Stat(block(disk, "partition")); err == nil {
-		disk = filepath.Base(filepath.Dir(readLink(block(disk))))
-	}
+	name := chain[0]
 
 	var ids []Identity
 	add := func(kind, value string) {
@@ -99,6 +79,92 @@ func identifyAt(root, mount string) ([]Identity, error) {
 		add(FSLabel, unescapeUdev(label))
 	}
 	return ids, nil
+}
+
+// blockChain returns the block devices under the filesystem mounted at
+// mount, from the mounted one (sdb1, dm-0) down through device-mapper layers,
+// and the whole disk holding the last one (sdb). Empty when mount is not the
+// mount point of a whole filesystem or has no block device.
+func blockChain(root, mount string) (chain []string, disk string, err error) {
+	majmin, source, err := findMount(filepath.Join(root, "proc", "self", "mountinfo"), mount)
+	if err != nil || majmin == "" {
+		return nil, "", err
+	}
+	block := func(parts ...string) string {
+		return filepath.Join(append([]string{root, "sys", "class", "block"}, parts...)...)
+	}
+	// /sys/dev/block knows real block devices; FUSE (ntfs-3g) and btrfs
+	// report an anonymous device number, so fall back to the mount source.
+	name := filepath.Base(readLink(filepath.Join(root, "sys", "dev", "block", majmin)))
+	if name == "." && strings.HasPrefix(source, "/dev/") {
+		name = filepath.Base(cmp.Or(readLink(filepath.Join(root, source)), source))
+	}
+	if name == "." {
+		return nil, "", nil // tmpfs, network shares, ...: no physical identity
+	}
+	chain = []string{name}
+	for len(chain) < 8 {
+		slaves, _ := os.ReadDir(block(chain[len(chain)-1], "slaves"))
+		if len(slaves) != 1 {
+			break
+		}
+		chain = append(chain, slaves[0].Name())
+	}
+	disk = chain[len(chain)-1]
+	if _, err := os.Stat(block(disk, "partition")); err == nil {
+		disk = filepath.Base(filepath.Dir(readLink(block(disk))))
+	}
+	return chain, disk, nil
+}
+
+// DiskOf returns the whole-disk device (/dev/sdb) under the filesystem
+// mounted at mount, for smartctl; "" when it has none.
+func DiskOf(mount string) (string, error) {
+	path, err := filepath.EvalSymlinks(mount)
+	if err != nil {
+		return "", err
+	}
+	_, disk, err := blockChain(cmp.Or(os.Getenv("COLDSHELF_DEVICE_ROOT"), "/"), path)
+	if err != nil || disk == "" {
+		return "", err
+	}
+	return "/dev/" + disk, nil
+}
+
+// MountOf returns where the block device dev (/dev/sdb1, or a
+// /dev/disk/by-* link to it) is mounted as a whole filesystem; "" when it is
+// not mounted.
+func MountOf(dev string) (string, error) {
+	root := cmp.Or(os.Getenv("COLDSHELF_DEVICE_ROOT"), "/")
+	name := func(path string) string {
+		for range 8 { // follow /dev/disk/by-* links (relative to the fake root in tests)
+			target := readLink(filepath.Join(root, path))
+			if target == "" {
+				break
+			}
+			path = strings.TrimPrefix(target, filepath.Clean(root))
+		}
+		return filepath.Base(path)
+	}
+	want := name(dev)
+	file, err := os.Open(filepath.Join(root, "proc", "self", "mountinfo"))
+	if err != nil {
+		return "", err
+	}
+	defer file.Close()
+	lines := bufio.NewScanner(file)
+	lines.Buffer(make([]byte, 64*1024), 1024*1024)
+	for lines.Scan() {
+		fields := strings.Fields(lines.Text())
+		separator := slices.Index(fields, "-")
+		if separator < 6 || separator+2 >= len(fields) || fields[3] != "/" {
+			continue
+		}
+		if source := unescapeOctal(fields[separator+2]); strings.HasPrefix(source, "/dev/") && name(source) == want {
+			return unescapeOctal(fields[4]), nil
+		}
+	}
+	return "", lines.Err()
 }
 
 // findMount returns the major:minor and source of the last (topmost) mount

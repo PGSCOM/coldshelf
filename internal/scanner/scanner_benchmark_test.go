@@ -1,6 +1,7 @@
 package scanner_test
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"os"
@@ -26,6 +27,19 @@ func BenchmarkScanMetadata1000Files(b *testing.B) {
 	for iteration := 0; iteration < b.N; iteration++ {
 		_, err := scanner.Scan(context.Background(), root, scanner.Options{}, func(catalog.Entry) error { return nil }, nil, nil)
 		if err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+// BenchmarkFullHash measures the CPU side of verification (SHA-256 through
+// FullHash, no disk) in MB/s. Run it on a Raspberry Pi before trusting it as
+// a verifier: see docs/AUTOMATION.md.
+func BenchmarkFullHash(b *testing.B) {
+	data := bytes.Repeat([]byte("coldshelf"), 8<<20/9)
+	b.SetBytes(int64(len(data)))
+	for b.Loop() {
+		if _, _, err := scanner.FullHash(context.Background(), bytes.NewReader(data)); err != nil {
 			b.Fatal(err)
 		}
 	}
