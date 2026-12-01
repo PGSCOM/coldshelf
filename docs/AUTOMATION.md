@@ -23,7 +23,11 @@ coldshelf auto (--mount PATH | --device /dev/sdXN) [--smart [--smart-type sat]] 
    its name or contents.
    - **Unknown drive** (no identity recorded for any drive): nothing is
      written to the catalog, an `unknown_drive` event goes to the hooks, and
-     the exit status is 0. Catalog it by hand with `coldshelf scan`.
+     the exit status is 0. A drive cataloged before identities were
+     recorded, or on Windows or macOS, also shows up here: record its
+     identity with `coldshelf identity DRIVE --path MOUNT --adopt --yes`
+     instead of scanning it again as a new drive. Otherwise catalog it with
+     `coldshelf scan`.
    - An identity shared by several drives (clones), or a disk serial or WWN
      that is not the one recorded: an error, nothing verified.
    - **Known drive**: a `connected` drive event is recorded.
@@ -40,6 +44,8 @@ coldshelf auto (--mount PATH | --device /dev/sdXN) [--smart [--smart-type sat]] 
    run is not re-read on every plug-in; verify it by hand once you have dealt
    with them.
 5. `auto` never creates a catalog: the file given by `--db` must exist.
+   While another process holds the catalog's write lock (a running scan),
+   the run is skipped: a `verify_skipped` event without `drive`, exit 0.
 
 Exit status: 0 when done (also for an unknown drive, a drive not due, or a
 skipped verification), 2 when a verification found problem files, 1 on an
@@ -48,7 +54,7 @@ resumes).
 
 ## Hooks
 
-Each `--hook` executable, then every executable regular file of
+Each `--hook` executable (a path, never a name looked up in `PATH`), then every executable regular file of
 `--hooks-dir` in name order (hidden files and names ending in `~` skipped),
 runs once per event:
 
@@ -56,7 +62,8 @@ runs once per event:
 - without a shell (the path is executed directly);
 - with only `PATH=/usr/local/bin:/usr/bin:/bin`, `LANG=C.UTF-8` and
   `COLDSHELF_EVENT=<event>` in its environment;
-- with 30 seconds to finish; then it is killed.
+- with 30 seconds to finish; then it is killed with its whole process group
+  (Unix), so its children go too.
 
 Its output goes to ColdShelf's stderr (the journal under systemd). A hook
 that fails, hangs or is missing is logged and never changes the result of
@@ -67,7 +74,7 @@ the run.
 | `unknown_drive` | the mount belongs to no cataloged drive | `identities` |
 | `connected` | a known drive was identified | `drive` |
 | `smart_warning` | the stored SMART report has warnings | `drive`, `report_id`, `warnings` |
-| `verify_skipped` | the drive is busy (another verify or restore) | `drive`, `reason` |
+| `verify_skipped` | the drive is busy (another verify or restore), or the catalog is (a scan) | `drive` (not for a busy catalog), `reason` |
 | `verify_finished` | a verification completed | `drive`, `run_id`, `status`, `files_ok`, `files_corrupt`, `files_modified`, `files_missing`, `files_unreadable`, `files_unhashed`, `bytes_read` |
 | `verify_problems` | the same, sent after it when problems > 0 | as `verify_finished` |
 | `error` | the run or a step of it failed | `message`, and `drive` and `stage` when known |
@@ -99,11 +106,19 @@ or catalog the drives on the Pi with `sudo -u coldshelf coldshelf scan ...`.
 
 - `99-coldshelf.rules` starts `coldshelf-auto@sdb1.service` when a USB
   partition with a filesystem appears, and asks udisks to leave it alone.
-- `coldshelf-auto@.service` mounts the partition read-only (`ro,noatime,
-  nosuid,nodev,noexec`) at `/media/coldshelf/sdb1` with `systemd-mount`, runs
+- `coldshelf-auto@.service` skips a partition that is already mounted
+  (the Pi's own USB boot disk at boot; the udev rule explains how to
+  exclude the boot disk by its partition table UUID). It sets the partition
+  and its disk read-only in the kernel (`blockdev --setro`), so nothing can
+  write to them, not even an ext4 or XFS journal replay; mounts the
+  partition read-only (`ro,noatime,nosuid,nodev,noexec`) at
+  `/media/coldshelf/sdb1` with `systemd-mount --fsck=no` (no automatic
+  repair); runs
   `coldshelf auto` as the unprivileged `coldshelf` user with systemd
   sandboxing, and unmounts afterwards. Unplugging the drive stops the unit:
-  the verification ends interrupted and resumes at the next plug-in. On
+  the verification ends interrupted and resumes at the next plug-in. A
+  drive that was not cleanly unmounted (a dirty ext4 journal) fails to
+  mount: check it by hand, ideally on an image, never automatically. On
   NTFS or exFAT add `uid=coldshelf` to the mount options; on ext4 or
   similar, files the `coldshelf` user cannot read are reported unreadable.
 - `coldshelf-due.timer` writes the weekly `coldshelf due --within 30` report

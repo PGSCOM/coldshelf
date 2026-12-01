@@ -239,7 +239,8 @@ func TestAutoHookFailuresDoNotChangeResult(t *testing.T) {
 	t.Cleanup(func() { hookTimeout = saved })
 	dir := t.TempDir()
 	writeHook(t, dir, "1-fails", "exit 3")
-	writeHook(t, dir, "2-hangs", "sleep 20")
+	pidFile := filepath.Join(t.TempDir(), "child.pid")
+	writeHook(t, dir, "2-hangs", "sleep 20 & echo $! > '"+pidFile+"'; wait")
 	writeHook(t, dir, "3-records", "cat >> '"+f.hookOut+"'")
 	writeHook(t, dir, ".hidden", "exit 9")
 	if err := os.WriteFile(filepath.Join(dir, "notes.txt"), []byte("not executable"), 0o644); err != nil {
@@ -261,6 +262,46 @@ func TestAutoHookFailuresDoNotChangeResult(t *testing.T) {
 	}
 	if names := eventNames(f.events()); names != "connected" {
 		t.Fatalf("later hook did not run: %s", names)
+	}
+	// The timeout killed the hook's whole process group, its child included.
+	pid, err := os.ReadFile(pidFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat("/proc/" + strings.TrimSpace(string(pid))); err == nil {
+		status, _ := os.ReadFile("/proc/" + strings.TrimSpace(string(pid)) + "/stat")
+		if !strings.Contains(string(status), ") Z ") {
+			t.Fatalf("the hook's child %s outlived the timeout", pid)
+		}
+	}
+	if _, err := parseAutoOptions([]string{"--mount", "/a", "--hook", "notify"}, io.Discard); err == nil {
+		t.Fatal("accepted a hook name looked up in PATH")
+	}
+}
+
+func TestAutoBusyCatalogIsSkipped(t *testing.T) {
+	if testing.Short() {
+		t.Skip("waits for the 5 s busy timeout")
+	}
+	f := newAutoFixture(t)
+	raw, err := sql.Open("sqlite", f.dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	conn, err := raw.Conn(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(context.Background(), "BEGIN IMMEDIATE"); err != nil {
+		t.Fatal(err)
+	}
+	defer conn.ExecContext(context.Background(), "ROLLBACK")
+	out, code := f.auto("--mount", f.known, "--verify-due", "--hook", f.hook)
+	events := f.events()
+	if code != 0 || eventNames(events) != "verify_skipped" || !strings.Contains(out, "Skipped") {
+		t.Fatalf("busy catalog: exit %d %v\n%s", code, events, out)
 	}
 }
 

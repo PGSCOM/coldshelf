@@ -68,6 +68,11 @@ func parseAutoOptions(args []string, stderr io.Writer) (autoOptions, error) {
 	if err := smart.CheckType(*smartType); err != nil {
 		return autoOptions{}, err
 	}
+	for _, hook := range hooks {
+		if !strings.ContainsRune(hook, filepath.Separator) {
+			return autoOptions{}, fmt.Errorf("--hook %q: give a path (such as ./%s or /usr/local/bin/%s), not a name to look up in PATH", hook, hook, hook)
+		}
+	}
 	return autoOptions{dbPath: *dbPath, mount: *mount, device: *dev, smartType: *smartType, hooksDir: *hooksDir,
 		smart: *smartRead, verifyDue: *verifyDue, maxRate: *maxRate, hooks: hooks}, nil
 }
@@ -97,6 +102,12 @@ func autoCommand(args []string, stdout, stderr io.Writer) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	err = runAuto(ctx, &options, notify, stdout, stderr)
+	if catalog.IsBusy(err) {
+		// Another writer (a scan) holds the catalog: skip, like a busy drive.
+		fmt.Fprintf(stdout, "Skipped: %v\n", err)
+		notify(hookVerifySkipped, map[string]any{"reason": err.Error()})
+		return nil
+	}
 	var problems problemsFoundError
 	if err != nil && !errors.As(err, &problems) {
 		notify(hookError, map[string]any{"message": err.Error()})
@@ -141,7 +152,7 @@ func runAuto(ctx context.Context, options *autoOptions, notify func(string, map[
 	}
 	switch len(owners.OtherDrives) {
 	case 0:
-		fmt.Fprintf(stdout, "Unknown drive at %s: nothing recorded. Catalog it with 'coldshelf scan %s --hash full'.\n", mount, mount)
+		fmt.Fprintf(stdout, "Unknown drive at %s: nothing recorded. If it is already in the catalog (cataloged before identities were recorded, or on another system), record its identity with 'coldshelf identity DRIVE --path %s --adopt --yes'; otherwise catalog it with 'coldshelf scan %s --hash full'.\n", mount, mount, mount)
 		notify(hookUnknownDrive, map[string]any{"identities": nonNil(ids)})
 		return nil
 	case 1:
@@ -317,6 +328,7 @@ func runHooks(hooks []string, event map[string]any, stderr io.Writer) {
 		cmd.Stdout, cmd.Stderr = stderr, stderr
 		cmd.Env = []string{"PATH=/usr/local/bin:/usr/bin:/bin", "LANG=C.UTF-8", "COLDSHELF_EVENT=" + fmt.Sprint(event["event"])}
 		cmd.WaitDelay = 2 * time.Second // a child that keeps stdout open cannot hold us
+		killProcessGroup(cmd)
 		err := cmd.Run()
 		if ctx.Err() == context.DeadlineExceeded {
 			err = fmt.Errorf("timed out after %s", hookTimeout)

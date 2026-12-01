@@ -7,10 +7,19 @@ After=dev-%i.device
 
 [Service]
 Type=oneshot
-# The only privileged steps ('+'): mount read-only before, unmount after.
+# Skip a partition that is already mounted: at boot (coldplug) that is the
+# Pi's own USB boot disk, or a drive someone mounted by hand.
+ExecCondition=/bin/sh -c '! /usr/bin/findmnt -rn -S /dev/%I'
+# The only privileged steps ('+'). First the kernel is told to refuse every
+# write to the partition and its disk, so not even a journal replay (ext4,
+# XFS on a drive that was not cleanly unmounted) can change it: such a
+# drive then fails to mount, which is the safe outcome (check it by hand, on
+# an image). No fsck either (--fsck=no): an automatic repair writes to the
+# drive. Then mount read-only, and unmount at the end.
 # Adjust the options for NTFS/exFAT (uid=coldshelf) so the files are readable.
+ExecStartPre=+/bin/sh -c 'blockdev --setro /dev/%I && disk=$(lsblk -ndo PKNAME /dev/%I) && { [ -z "$disk" ] || blockdev --setro "/dev/$disk"; }'
 ExecStartPre=+/usr/bin/mkdir -p /media/coldshelf/%I
-ExecStartPre=+/usr/bin/systemd-mount --collect -o ro,noatime,nosuid,nodev,noexec /dev/%I /media/coldshelf/%I
+ExecStartPre=+/usr/bin/systemd-mount --fsck=no --collect -o ro,noatime,nosuid,nodev,noexec /dev/%I /media/coldshelf/%I
 ExecStart=/usr/local/bin/coldshelf auto --device /dev/%I --db /var/lib/coldshelf/catalog.db \
   --verify-due --max-rate 80M --hooks-dir /etc/coldshelf/hooks.d
 ExecStopPost=+/usr/bin/systemd-umount /media/coldshelf/%I
