@@ -56,9 +56,9 @@ top-level-entries check, which runs after every identity verdict.
 Overriding a refusal: `--force-identity` on `scan` and `verify`, or
 `"force_identity": true` in the scan API. A forced run never records the
 mount's identities, so it cannot teach a drive another disk's identity.
-Moving a drive to an enclosure that reports a different WWN or serial
-therefore needs `--force-identity` on every run.
-There is no command yet to replace a drive's recorded identity.
+Moving a drive to an enclosure that reports a different WWN or serial is
+refused as a mismatch; adopt the new identity once instead of forcing every
+run (see below).
 
 ## Conflicts
 
@@ -74,6 +74,7 @@ disk) is shown as "same disk as" and is not a conflict.
 ```console
 coldshelf identity "Archive 03"
 coldshelf identity "Archive 03" --path /media/archive03 --json
+coldshelf identity "Archive 03" --path /media/archive03 --adopt [--yes]
 ```
 
 Without `--path` it lists the recorded identities with the dates they were
@@ -81,6 +82,21 @@ first and last seen, and any conflicts. With `--path` it also identifies that
 mount and prints the verdict verify and scan would act on; it exits 2 when
 they would refuse the mount. `GET /api/drives/{id}/identity` returns the
 recorded identities and the number of conflicts.
+
+### Adopting a new enclosure
+
+```console
+coldshelf identity "Archive 03" --path /media/archive03 --adopt        # dry run
+coldshelf identity "Archive 03" --path /media/archive03 --adopt --yes  # record
+```
+
+`--adopt` records the mount's current identities for the drive. It refuses a
+mount whose identity belongs to another drive, a mount that is not the mount
+point of a whole filesystem, and a mount that fails verify's top-level-entries
+check against the drive's latest snapshot. Without `--yes` it only lists the
+values it would add. Values recorded before are never removed: any value ever
+recorded for a drive is accepted, so the drive also keeps working in its old
+enclosure. Adopt only the same disk: a `dd` clone passes these checks too.
 
 Identities are fork tables: `import-catalog` does not copy them, and the next
 successful scan or verify on the importing computer records them again.

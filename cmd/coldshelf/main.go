@@ -134,7 +134,7 @@ Usage:
   coldshelf drives [--json]
   coldshelf diff DRIVE --from SNAPSHOT --to SNAPSHOT [--json]
   coldshelf errors DRIVE [--snapshot N] [--limit N] [--json]
-  coldshelf identity DRIVE [--path MOUNT] [--json]
+  coldshelf identity DRIVE [--path MOUNT [--adopt [--yes]]] [--json]
   coldshelf label DRIVE [--out label.svg]
   coldshelf export [--format json|csv] [--out FILE]
   coldshelf manifest DRIVE [--snapshot ID] [--out FILE] [--allow-unhashed]

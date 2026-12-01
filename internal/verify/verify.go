@@ -177,6 +177,26 @@ func Run(ctx context.Context, c *catalog.Catalog, driveID string, options Option
 	return run, err
 }
 
+// CheckContent runs the top-level-entries check of verify against the
+// drive's latest complete snapshot: it reads only names at the top of the
+// mount, never file contents, and returns an ErrRefused error when the mount
+// does not look like the drive.
+func CheckContent(ctx context.Context, c *catalog.Catalog, driveID, mount string) error {
+	drive, err := c.GetDrive(ctx, driveID)
+	if err != nil {
+		return err
+	}
+	if drive.LatestSnapshotID == nil {
+		return fmt.Errorf("%w: drive %s has no complete snapshot to compare with", ErrRefused, drive.Name)
+	}
+	root, err := os.OpenRoot(mount)
+	if err != nil {
+		return fmt.Errorf("%w: open mount: %w", ErrRefused, err)
+	}
+	defer root.Close()
+	return looksLikeDrive(ctx, c, root, *drive.LatestSnapshotID, drive.Name, mount)
+}
+
 // looksLikeDrive refuses, before anything is read or recorded, a mount on
 // which fewer than half of the reference snapshot's top-level entries exist.
 // OS artefacts (lost+found, recycle bins, ...) exist on almost every volume, so
