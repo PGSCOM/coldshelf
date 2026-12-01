@@ -12,7 +12,8 @@ import (
 // startVerification starts verifying a mounted drive in the background. The
 // same checks as `coldshelf verify` run first, and a refusal (wrong mount,
 // nothing to resume, no full hashes) is a 400; a drive already being
-// verified by any process, or a running scan, is a 409.
+// verified by any process, a running scan or a catalog locked by another
+// writer is a 409, and a server shutting down a 503.
 func (s *Server) startVerification(w http.ResponseWriter, r *http.Request) {
 	var input VerifyRequest
 	if err := readJSON(r, &input); err != nil {
@@ -23,8 +24,10 @@ func (s *Server) startVerification(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case err == nil:
 		writeJSON(w, http.StatusAccepted, job)
-	case errors.Is(err, catalog.ErrVerifyBusy), errors.Is(err, errJobsBusy):
+	case errors.Is(err, catalog.ErrVerifyBusy), errors.Is(err, catalog.ErrCatalogBusy), errors.Is(err, errJobsBusy):
 		writeError(w, http.StatusConflict, err)
+	case errors.Is(err, errShuttingDown):
+		writeError(w, http.StatusServiceUnavailable, err)
 	case !errors.Is(err, verify.ErrRefused) && strings.Contains(err.Error(), "not found"):
 		writeError(w, http.StatusNotFound, err)
 	default: // a refusal or invalid input, like startScan

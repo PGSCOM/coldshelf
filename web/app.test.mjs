@@ -202,13 +202,29 @@ test("activeVerifyJob finds only a running verify of the drive", () => {
   assert.equal(harness.context.activeVerifyJob(jobs.slice(0, 3), "drv_1"), null);
 });
 
-test("isResumable and verifyJobMessage follow the run state", () => {
+test("verifyFormMode never offers Resume on a run a live process owns", () => {
   const harness = createHarness();
-  assert.equal(harness.context.isResumable(undefined), false);
-  assert.equal(harness.context.isResumable({ status: "complete" }), false);
-  assert.equal(harness.context.isResumable({ status: "interrupted" }), true);
-  assert.equal(harness.context.isResumable({ status: "running" }), true);
+  const now = Date.parse("2026-12-01T10:00:00Z");
+  const run = (status, updated) => ({ status, updated_at: new Date(now + updated * 1000).toISOString() });
+  assert.equal(harness.context.verifyFormMode(undefined, now), "new");
+  assert.equal(harness.context.verifyFormMode(run("complete", -10), now), "new");
+  assert.equal(harness.context.verifyFormMode(run("interrupted", -10), now), "resume");
+  assert.equal(harness.context.verifyFormMode(run("running", -10), now), "busy");
+  assert.equal(harness.context.verifyFormMode(run("running", 120), now), "busy");
+  assert.equal(harness.context.verifyFormMode(run("running", -301), now), "resume");
+  assert.equal(harness.context.verifyFormMode(run("running", 86400), now), "resume");
+});
+
+test("activeScanJob finds a scan still running after a reload", () => {
+  const harness = createHarness();
+  assert.equal(harness.context.activeScanJob([{ id: "s1", kind: "scan", status: "failed" }, { id: "v", kind: "verify", status: "verifying" }]), null);
+  assert.equal(harness.context.activeScanJob([{ id: "s1", kind: "scan", status: "failed" }, { id: "s2", kind: "scan", status: "scanning" }]).id, "s2");
+});
+
+test("verifyJobMessage follows the job state", () => {
+  const harness = createHarness();
   assert.equal(harness.context.verifyJobMessage({ status: "complete" }), "Verification complete.");
   assert.match(harness.context.verifyJobMessage({ status: "interrupted", cancel_requested: true }), /^Verification stopped\./);
+  assert.match(harness.context.verifyJobMessage({ status: "interrupted", cancel_requested: true, error: "database is locked; run 3 keeps its last committed state but could not be released" }), /^Verification interrupted: database is locked/);
   assert.equal(harness.context.verifyJobMessage({ status: "interrupted", error: "drive root unavailable" }), "Verification interrupted: drive root unavailable");
 });

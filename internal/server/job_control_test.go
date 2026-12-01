@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -303,5 +304,52 @@ func TestServerShutdownInterruptsRunningVerification(t *testing.T) {
 	run, err := f.db.GetVerifyRun(context.Background(), job.RunID)
 	if err != nil || run.Status != "interrupted" {
 		t.Fatalf("run after shutdown: %#v, %v", run, err)
+	}
+	// A request that arrives during shutdown never starts a job that could
+	// outlive the process.
+	if _, code, body := f.startVerify(map[string]any{"mount_path": f.root, "resume": true}); code != http.StatusServiceUnavailable {
+		t.Fatalf("verify after shutdown: %d %s", code, body)
+	}
+	if code, body := f.do(http.MethodPost, "/api/scans", map[string]any{"path": f.root}, nil); code != http.StatusBadRequest || !strings.Contains(body, "shutting down") {
+		t.Fatalf("scan after shutdown: %d %s", code, body)
+	}
+	if run, err := f.db.GetVerifyRun(context.Background(), job.RunID); err != nil || run.Status != "interrupted" {
+		t.Fatalf("refused request touched the run: %#v, %v", run, err)
+	}
+}
+
+func TestVerificationStoppedWhileTheCatalogIsLocked(t *testing.T) {
+	t.Parallel()
+	f := newJobFixture(t)
+	job, code, body := f.startVerify(map[string]any{"mount_path": f.root, "max_rate": "1Ki"})
+	if code != http.StatusAccepted {
+		t.Fatalf("start: %d %s", code, body)
+	}
+	// A CLI scan in another process takes the catalog's write lock.
+	other, err := catalog.Open(f.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	holder, err := other.StartSnapshot(context.Background(), f.drive.ID, f.root, "none")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := holder.Add(catalog.Entry{Path: "held", Name: "held", Kind: "file"}); err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Fail(errors.New("released"))
+	// Starting is a conflict, not a bad request.
+	if _, code, body := f.startVerify(map[string]any{"mount_path": f.root}); code != http.StatusConflict {
+		t.Fatalf("verify while the catalog is locked: %d %s", code, body)
+	}
+	// Stop cannot record the interruption, yet the job is reported
+	// interrupted and says how long the run stays locked.
+	if code, body := f.do(http.MethodPost, "/api/jobs/"+job.ID+"/cancel", nil, nil); code != http.StatusAccepted {
+		t.Fatalf("cancel: %d %s", code, body)
+	}
+	stopped := f.wait(job.ID)
+	if stopped.Status != "interrupted" || !strings.Contains(stopped.Error, "could not be released") {
+		t.Fatalf("cancel under a locked catalog: %#v", stopped)
 	}
 }

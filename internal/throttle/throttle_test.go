@@ -82,18 +82,41 @@ func TestNilLimiterNeverWaits(t *testing.T) {
 	}
 }
 
+func TestReaderKeepsEachWaitShort(t *testing.T) {
+	t.Parallel()
+	// A 256 KiB buffer at the minimum rate would sleep 256 s per read; the
+	// reader splits it into 1 KiB reads (1 s each) instead.
+	l, clock := newFakeLimiter(1024)
+	r := Reader(context.Background(), bytes.NewReader(make([]byte, 1<<20)), l)
+	buffer := make([]byte, 256<<10)
+	for range 5 {
+		before := clock.slept
+		n, err := r.Read(buffer)
+		if err != nil || n != 1024 || clock.slept-before > time.Second {
+			t.Fatalf("read %d bytes, slept %v, %v", n, clock.slept-before, err)
+		}
+	}
+	// Fast rates keep the caller's buffer.
+	r = Reader(context.Background(), bytes.NewReader(make([]byte, 1<<20)), New(1e9))
+	if n, err := r.Read(buffer); err != nil || n != len(buffer) {
+		t.Fatalf("fast read: %d, %v", n, err)
+	}
+}
+
 func TestReaderStopsWhenCancelled(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	// Real sleeping limiter: the first read empties the burst, the second
-	// must wait and return the cancellation instead of sleeping.
+	// Real sleeping limiter: four 1 KiB reads empty the one-second burst,
+	// the fifth must wait and returns the cancellation instead of sleeping.
 	r := Reader(ctx, bytes.NewReader(make([]byte, 8192)), New(4096))
 	buffer := make([]byte, 4096)
-	if _, err := r.Read(buffer); err != nil {
-		t.Fatal(err)
+	for range 4 {
+		if _, err := r.Read(buffer); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if n, err := r.Read(buffer); n != 4096 || !errors.Is(err, context.Canceled) {
-		t.Fatalf("second read: %d, %v", n, err)
+	if n, err := r.Read(buffer); n != 1024 || !errors.Is(err, context.Canceled) {
+		t.Fatalf("fifth read: %d, %v", n, err)
 	}
 }

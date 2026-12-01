@@ -103,7 +103,28 @@ const abandonedFailure = "abandoned: no heartbeat for 5 minutes (the verify proc
 // ErrVerifyBusy reports that another process is verifying the drive.
 var ErrVerifyBusy = errors.New("the drive is already being verified")
 
-func staleBefore(now int64) int64 { return now - int64(VerifyStaleAfter/time.Second) }
+// ErrCatalogBusy reports that another writer (usually a scan, which holds
+// the write lock until it finishes) kept the catalog locked.
+var ErrCatalogBusy = errors.New("the catalog is locked by another writer, such as a running scan; retry when it finishes")
+
+// staleHeartbeat is the SQL condition for an abandoned running run: its
+// heartbeat is older than VerifyStaleAfter, or further in the future than
+// that (written while the clock was ahead, then corrected; every process
+// shares this machine's clock, so a live owner cannot be that far ahead).
+const staleHeartbeat = `(updated_at<? OR updated_at>?)`
+
+func staleBounds(now int64) (int64, int64) {
+	window := int64(VerifyStaleAfter / time.Second)
+	return now - window, now + window
+}
+
+// busyError marks a locked catalog so callers can tell it from a refusal.
+func busyError(err error) error {
+	if isBusy(err) {
+		return fmt.Errorf("%w: %w", ErrCatalogBusy, err)
+	}
+	return err
+}
 
 // StartVerifyRun creates a running verification. It refuses with
 // ErrVerifyBusy while another run of the drive is running with a recent
@@ -113,11 +134,12 @@ func (c *Catalog) StartVerifyRun(ctx context.Context, driveID string, snapshotID
 	var id int64
 	err := c.inTx(ctx, "verification start", func(ctx context.Context, tx *sql.Tx) error {
 		now := time.Now().Unix()
+		oldest, newest := staleBounds(now)
 		// Writing first takes the write lock, so the check below cannot race
 		// with another process starting a run.
 		if _, err := tx.ExecContext(ctx, `UPDATE verify_runs SET status='interrupted', updated_at=?,
 			failure=CASE WHEN failure='' THEN ? ELSE failure END
-			WHERE drive_id=? AND status='running' AND updated_at<?`, now, abandonedFailure, driveID, staleBefore(now)); err != nil {
+			WHERE drive_id=? AND status='running' AND `+staleHeartbeat, now, abandonedFailure, driveID, oldest, newest); err != nil {
 			return fmt.Errorf("interrupt abandoned verification: %w", err)
 		}
 		var busyID, busyUpdated int64
@@ -139,7 +161,7 @@ func (c *Catalog) StartVerifyRun(ctx context.Context, driveID string, snapshotID
 		return err
 	})
 	if err != nil {
-		return VerifyRun{}, err
+		return VerifyRun{}, busyError(err)
 	}
 	return c.GetVerifyRun(ctx, id)
 }
@@ -179,12 +201,13 @@ func (c *Catalog) HasFullHashes(ctx context.Context, snapshotID int64) (bool, er
 // with a recent heartbeat belongs to a live process: ErrVerifyBusy.
 func (c *Catalog) ResumeVerifyRun(ctx context.Context, id int64, mountPath string) error {
 	now := time.Now().Unix()
+	oldest, newest := staleBounds(now)
 	result, err := c.db.ExecContext(ctx, `UPDATE verify_runs SET status='running', failure='', mount_path=?, updated_at=?
-		WHERE id=? AND (status='interrupted' OR (status='running' AND updated_at<?))
+		WHERE id=? AND (status='interrupted' OR (status='running' AND `+staleHeartbeat+`))
 		AND id=(SELECT MAX(id) FROM verify_runs AS newer WHERE newer.drive_id=verify_runs.drive_id)`,
-		mountPath, now, id, staleBefore(now))
+		mountPath, now, id, oldest, newest)
 	if err != nil {
-		return fmt.Errorf("resume verification: %w", err)
+		return busyError(fmt.Errorf("resume verification: %w", err))
 	}
 	if changed, err := result.RowsAffected(); err != nil || changed != 1 {
 		if run, err := c.GetVerifyRun(ctx, id); err == nil && run.Status == "running" {
@@ -196,8 +219,15 @@ func (c *Catalog) ResumeVerifyRun(ctx context.Context, id int64, mountPath strin
 }
 
 func verifyBusyError(id, updated, now int64) error {
-	return fmt.Errorf("%w: run %d is running in another process (last heartbeat %ds ago); stop it there, or, if that process is gone, retry once its heartbeat is %s old",
-		ErrVerifyBusy, id, max(now-updated, 0), VerifyStaleAfter)
+	age := fmt.Sprintf("last heartbeat %ds ago", now-updated)
+	if updated > now {
+		age = fmt.Sprintf("last heartbeat stamped %ds ahead of this clock", updated-now)
+	}
+	// Only heartbeats within VerifyStaleAfter of now count, so the run is free
+	// once the clock passes updated + VerifyStaleAfter.
+	wait := VerifyStaleAfter - time.Duration(now-updated)*time.Second + time.Second
+	return fmt.Errorf("%w: run %d is running in another process (%s); stop it there, or, if that process is gone, retry in %s",
+		ErrVerifyBusy, id, age, max(wait, time.Second))
 }
 
 // HeartbeatVerifyRun records that the process owning a running run is alive

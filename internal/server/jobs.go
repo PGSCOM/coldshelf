@@ -74,6 +74,9 @@ var (
 	// catalog's write lock: a scan holds it for its whole duration.
 	errJobsBusy = errors.New("another job is running")
 	errJobDone  = errors.New("job already finished")
+	// errShuttingDown refuses jobs once Shutdown began: they could outlive
+	// the process and leave a run locked.
+	errShuttingDown = errors.New("the server is shutting down")
 )
 
 type jobManager struct {
@@ -101,6 +104,9 @@ func (m *jobManager) admit(kind string) (*Job, context.Context, error) {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.ctx.Err() != nil {
+		return nil, nil, errShuttingDown
+	}
 	for _, other := range m.jobs {
 		if !other.finished() && (kind == "scan" || other.Kind == "scan") {
 			return nil, nil, fmt.Errorf("%w: %s job %s; wait for it or cancel it first", errJobsBusy, other.Kind, other.ID)
@@ -109,6 +115,9 @@ func (m *jobManager) admit(kind string) (*Job, context.Context, error) {
 	ctx, cancel := context.WithCancel(m.ctx)
 	job := &Job{ID: id, Kind: kind, Status: "queued", StartedAt: time.Now().UTC(), cancel: cancel}
 	m.jobs[id] = job
+	// Counted from admission, under the lock Shutdown takes, so Shutdown
+	// waits for every job it did not refuse.
+	m.wg.Add(1)
 	return job, ctx, nil
 }
 
@@ -118,6 +127,17 @@ func (m *jobManager) drop(job *Job) {
 	defer m.mu.Unlock()
 	job.cancel()
 	delete(m.jobs, job.ID)
+	m.wg.Done()
+}
+
+// done releases a finished job's context and its Shutdown slot.
+func (m *jobManager) done(id string) {
+	m.mu.Lock()
+	if job := m.jobs[id]; job != nil {
+		job.cancel()
+	}
+	m.mu.Unlock()
+	m.wg.Done()
 }
 
 // cleanPath validates a path typed in the UI: absolute, no NUL byte.
@@ -193,7 +213,6 @@ func (m *jobManager) Start(input ScanRequest) (Job, error) {
 	}
 	m.update(job.ID, func(job *Job) { job.DriveID = driveID })
 
-	m.wg.Add(1)
 	go m.run(ctx, job.ID, driveID, root, scanner.Options{HashMode: mode, Exclude: input.Exclude, MaxRate: maxRate}, !input.ForceIdentity)
 	return m.Get(job.ID)
 }
@@ -201,7 +220,7 @@ func (m *jobManager) Start(input ScanRequest) (Job, error) {
 // run scans; a cancelled scan ends failed and its snapshot is recorded
 // failed, so the drive keeps its previous complete snapshot.
 func (m *jobManager) run(ctx context.Context, jobID, driveID, root string, options scanner.Options, recordIdentity bool) {
-	defer m.wg.Done()
+	defer m.done(jobID)
 	m.update(jobID, func(job *Job) { job.Status = "scanning" })
 
 	writer, err := m.catalog.StartSnapshot(ctx, driveID, root, string(options.HashMode))
@@ -255,7 +274,7 @@ func (m *jobManager) StartVerify(driveRef string, input VerifyRequest) (Job, err
 	if err != nil {
 		return Job{}, err
 	}
-	drive, err := m.catalog.ResolveDrive(m.ctx, driveRef)
+	drive, err := m.catalog.ResolveDrive(context.Background(), driveRef)
 	if err != nil {
 		return Job{}, err
 	}
@@ -279,22 +298,23 @@ func (m *jobManager) StartVerify(driveRef string, input VerifyRequest) (Job, err
 		job.Verify = &verify.Progress{PriorFiles: session.Run().FilesOK + session.Run().Problems() + session.Run().FilesUnhashed,
 			PriorBytes: session.Run().BytesRead}
 	})
-	m.wg.Add(1)
 	go m.runVerify(ctx, job.ID, session)
 	return m.Get(job.ID)
 }
 
 // runVerify ends complete, interrupted (cancelled or drive lost: the run is
-// resumable) or failed.
+// resumable) or failed. A cancelled verify is reported interrupted even if
+// a locked catalog kept it from recording that; its error then says how
+// long the run stays locked.
 func (m *jobManager) runVerify(ctx context.Context, jobID string, session *verify.Session) {
-	defer m.wg.Done()
+	defer m.done(jobID)
 	run, err := session.Verify(ctx)
 	m.update(jobID, func(job *Job) {
 		job.CompletedAt = time.Now().UTC()
 		switch {
 		case err == nil:
 			job.Status = "complete"
-		case run.Status == "interrupted":
+		case run.Status == "interrupted" || job.CancelRequested:
 			job.Status, job.Error = "interrupted", err.Error()
 		default:
 			job.Status, job.Error = "failed", err.Error()
@@ -322,7 +342,9 @@ func (m *jobManager) Cancel(id string) (Job, error) {
 // Shutdown cancels every job and waits, up to timeout, for them to record
 // their final state (a failed snapshot, an interrupted verification).
 func (m *jobManager) Shutdown(timeout time.Duration) {
-	m.stop()
+	m.mu.Lock()
+	m.stop() // under the lock: no admit can slip in after the Wait starts
+	m.mu.Unlock()
 	done := make(chan struct{})
 	go func() { m.wg.Wait(); close(done) }()
 	select {

@@ -79,7 +79,7 @@ The API behind it, loopback only like the rest:
 
 | Request | Effect |
 |---|---|
-| `POST /api/drives/{id}/verifications` with `{"mount_path": "/mnt/a", "resume": false, "max_rate": "50M"}` | 202 and a job; 400 if refused (wrong mount, nothing to resume, no full hashes); 409 if the drive is already being verified or a scan is running |
+| `POST /api/drives/{id}/verifications` with `{"mount_path": "/mnt/a", "resume": false, "max_rate": "50M"}` | 202 and a job; 400 if refused (wrong mount, nothing to resume, no full hashes); 409 if the drive is already being verified, a scan is running or the catalog is locked by another writer; 503 while the server shuts down |
 | `GET /api/jobs`, `GET /api/jobs/{id}` | Jobs of this server process; a verify job carries `run_id` and `verify` progress (`files`, `bytes`, `prior_files`, `prior_bytes`, `total_files`, `total_bytes`) |
 | `POST /api/jobs/{id}/cancel` | Stops a scan (it ends `failed` and never replaces the latest snapshot) or a verification (it ends `interrupted`) |
 
@@ -123,8 +123,11 @@ drive has a newer snapshot). The totals of an interrupted and resumed run
 equal those of an uninterrupted one.
 
 If a batch cannot be committed (for example, a scan holds the catalog's write
-lock), verify stops; the run keeps its last committed state and can be
-resumed later.
+lock), verify stops. It then tries twice more to mark the run interrupted at
+its last committed file, so `--resume` works right away. If the catalog stays
+locked, the run keeps its last committed state and stays locked (see below)
+for up to 5 minutes. Starting a verify while another writer holds the catalog
+fails with "the catalog is locked" (HTTP 409 from the API).
 
 ### One verify per drive
 
@@ -133,15 +136,17 @@ CLI or `coldshelf serve`. A running verify writes a heartbeat to the catalog
 at least every 30 seconds (each committed batch, and periodically while one
 large file is read). While a drive's running run has a heartbeat newer than
 5 minutes, a new or resumed verify of that drive is refused ("already being
-verified"). A running run without a heartbeat for 5 minutes is treated as
-abandoned (the process was killed or hung): a new run marks it interrupted,
-and `--resume` continues it. If a process that was presumed dead wakes up, it
-notices on its next heartbeat or commit that the run has a new owner and stops
-without writing.
+verified"). A running run without a heartbeat for 5 minutes, or with one
+stamped more than 5 minutes in the future (the clock was ahead and then
+corrected), is treated as abandoned (the process was killed or hung): a new
+run marks it interrupted, and `--resume` continues it. If a process that was
+presumed dead wakes up, it notices on its next heartbeat or commit that the
+run has a new owner and stops without writing. With `--max-rate`, reads are
+split so each throttle wait stays near a second, and heartbeats keep flowing
+at any rate.
 
-A verify that stopped because it could not commit (see above) leaves its run
-running, so it is refused for up to 5 minutes before `--resume` can take it
-over.
+The drive view shows when another process holds the drive and checks again
+every 15 seconds instead of offering Resume.
 
 ## File names and Unicode
 

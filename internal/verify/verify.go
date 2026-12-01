@@ -105,6 +105,8 @@ type verifier struct {
 	// driveID and identities are recorded after a complete, unforced run.
 	driveID    string
 	identities []device.Identity
+	// beforeRelease is a test seam run before release tries to commit.
+	beforeRelease func()
 }
 
 // Session is a verification that passed every check before reading and holds
@@ -308,7 +310,7 @@ func (v *verifier) loop(ctx context.Context) (catalog.VerifyRun, error) {
 		// per file so that finished files are still committed.
 		page, err := v.catalog.VerifyFiles(context.Background(), v.run.SnapshotID, after, 256)
 		if err != nil {
-			return v.run, fmt.Errorf("%w; run %d keeps its last committed state, resume with --resume", err, v.run.ID)
+			return v.run, v.saveError(err)
 		}
 		if len(page) == 0 {
 			return v.finish("complete", nil)
@@ -534,11 +536,43 @@ func (v *verifier) save(status, failure string) error {
 	return nil
 }
 
+// saveError explains a failed commit. Unless another process owns the run
+// now, it first releases the run, so a resume does not have to wait for the
+// heartbeat to go stale.
 func (v *verifier) saveError(err error) error {
 	if errors.Is(err, catalog.ErrVerifyRunNotRunning) {
 		return fmt.Errorf("run %d was finished or replaced by another verify process; this process stopped without changing it", v.run.ID)
 	}
-	return fmt.Errorf("%w; run %d keeps its last committed state, resume with --resume", err, v.run.ID)
+	if v.release(err) {
+		return fmt.Errorf("%w; run %d was marked interrupted at its last committed file, resume with --resume", err, v.run.ID)
+	}
+	return fmt.Errorf("%w; run %d keeps its last committed state but could not be released, so no verify can take the drive for up to %s; then resume with --resume",
+		err, v.run.ID, catalog.VerifyStaleAfter)
+}
+
+// release marks the last committed state interrupted, retrying once: a
+// commit usually fails because another writer (a scan) holds the catalog.
+func (v *verifier) release(cause error) bool {
+	if v.beforeRelease != nil {
+		v.beforeRelease()
+	}
+	stopped := v.run
+	stopped.Status, stopped.Failure = "interrupted", cause.Error()
+	for attempt := range 2 {
+		if attempt > 0 {
+			time.Sleep(time.Second)
+		}
+		stamp(&stopped)
+		err := v.catalog.SaveVerifyProgress(context.Background(), v.written, stopped, nil)
+		if err == nil {
+			v.run, v.written = stopped, stopped.UpdatedAt
+			return true
+		}
+		if errors.Is(err, catalog.ErrVerifyRunNotRunning) {
+			return false
+		}
+	}
+	return false
 }
 
 // rootLost discards the uncommitted batch, whose missing or unreadable

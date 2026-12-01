@@ -76,7 +76,13 @@ type reader struct {
 	l   *Limiter
 }
 
+// Read reads at most a quarter second of the rate (at least 1 KiB) at a
+// time, so each wait stays short whatever the caller's buffer: a slow rate
+// never stalls progress reports or heartbeats for minutes.
 func (r *reader) Read(p []byte) (int, error) {
+	if chunk := max(int(r.l.rate/4), 1024); len(p) > chunk {
+		p = p[:chunk]
+	}
 	n, err := r.r.Read(p)
 	if waitErr := r.l.Wait(r.ctx, n); waitErr != nil {
 		return n, waitErr

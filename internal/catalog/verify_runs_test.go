@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -146,6 +147,64 @@ func TestOnlyAnAbandonedVerifyRunGivesWayToANewOne(t *testing.T) {
 	}
 	if resumable, err := db.ResumableVerifyRun(ctx, drive.ID); err != nil || resumable.ID != second.ID {
 		t.Fatalf("resumable run: %#v, %v", resumable, err)
+	}
+}
+
+func TestAHeartbeatFarInTheFutureIsAbandoned(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "catalog.db")
+	db := openCatalog(t, path)
+	drive, err := db.CreateDrive(ctx, catalog.NewDrive{Name: "Clock skew"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot := writeSnapshot(t, db, drive.ID, []catalog.Entry{{Path: "a", Name: "a", Kind: "file"}})
+	run, err := db.StartVerifyRun(ctx, drive.ID, snapshot.ID, "/mnt/a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Written two minutes ahead of the clock: still a live owner, and the
+	// message says so instead of claiming "0s ago".
+	backdateVerifyRun(t, path, run.ID, -2*time.Minute)
+	if err := db.ResumeVerifyRun(ctx, run.ID, "/mnt/a"); !errors.Is(err, catalog.ErrVerifyBusy) || !strings.Contains(err.Error(), "ahead of this clock") {
+		t.Fatalf("resume over a heartbeat slightly ahead: %v", err)
+	}
+	// Written a day ahead, then the clock was corrected and the process died:
+	// abandoned now, for resume and for a new run alike.
+	backdateVerifyRun(t, path, run.ID, -24*time.Hour)
+	if err := db.ResumeVerifyRun(ctx, run.ID, "/mnt/b"); err != nil {
+		t.Fatalf("resume over a heartbeat a day ahead: %v", err)
+	}
+	backdateVerifyRun(t, path, run.ID, -24*time.Hour)
+	if _, err := db.StartVerifyRun(ctx, drive.ID, snapshot.ID, "/mnt/a"); err != nil {
+		t.Fatalf("start over a heartbeat a day ahead: %v", err)
+	}
+	if old, err := db.GetVerifyRun(ctx, run.ID); err != nil || old.Status != "interrupted" {
+		t.Fatalf("future-dated run: %#v, %v", old, err)
+	}
+}
+
+func TestStartingWhileACatalogWriterHoldsTheLockIsCatalogBusy(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "catalog.db")
+	db := openCatalog(t, path)
+	drive, err := db.CreateDrive(ctx, catalog.NewDrive{Name: "Locked"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot := writeSnapshot(t, db, drive.ID, []catalog.Entry{{Path: "a", Name: "a", Kind: "file"}})
+	holder, err := openCatalog(t, path).StartSnapshot(ctx, drive.ID, "/mnt/a", "none")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := holder.Add(catalog.Entry{Path: "held", Name: "held", Kind: "file"}); err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Fail(errors.New("released"))
+	if _, err := db.StartVerifyRun(ctx, drive.ID, snapshot.ID, "/mnt/a"); !errors.Is(err, catalog.ErrCatalogBusy) {
+		t.Fatalf("start while a scan holds the catalog: %v", err)
 	}
 }
 

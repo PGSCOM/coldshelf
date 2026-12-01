@@ -581,7 +581,7 @@ func TestBlockedBatchCommitLeavesARunThatResumes(t *testing.T) {
 			t.Error(err)
 		}
 	}})
-	if err == nil || !strings.Contains(err.Error(), "resume with --resume") {
+	if err == nil || !strings.Contains(err.Error(), "could not be released") || !strings.Contains(err.Error(), "resume with --resume") {
 		t.Fatalf("blocked commit must stop with a resumable error, got %v", err)
 	}
 	runs, err := f.c.ListVerifyRuns(ctx, f.drive.ID, 10)
@@ -600,6 +600,50 @@ func TestBlockedBatchCommitLeavesARunThatResumes(t *testing.T) {
 	resumed, err := f.verify(t, verify.Options{Resume: true})
 	if err != nil || resumed.ID != runs[0].ID || resumed.Status != "complete" || resumed.FilesOK != int64(len(f.files)) {
 		t.Fatalf("resume after the lock was released: %v, %#v", err, resumed)
+	}
+}
+
+func TestBlockedCommitReleasesTheRunOnceTheLockIsFree(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newFixture(t)
+	var holder *catalog.SnapshotWriter
+	run, err := verify.RunWithReleaseHook(ctx, f.c, f.drive.ID, verify.Options{Mount: f.root, BatchFiles: 2, BatchEvery: time.Hour,
+		OnProgress: func(p verify.Progress) {
+			if p.Files != 3 {
+				return
+			}
+			other, err := catalog.Open(f.dbPath)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			t.Cleanup(func() { other.Close() })
+			if holder, err = other.StartSnapshot(ctx, f.drive.ID, f.root, "none"); err != nil {
+				t.Error(err)
+				return
+			}
+			if err := holder.Add(catalog.Entry{Path: "held", Name: "held", Kind: "file"}); err != nil {
+				t.Error(err)
+			}
+		}},
+		// The scan finishes between the failed commit and the release.
+		func() {
+			if err := holder.Fail(errors.New("test scan released")); err != nil {
+				t.Error(err)
+			}
+		})
+	if err == nil || !strings.Contains(err.Error(), "marked interrupted") || run.Status != "interrupted" {
+		t.Fatalf("released run: %v, %#v", err, run)
+	}
+	stored, err := f.c.GetVerifyRun(ctx, run.ID)
+	if err != nil || stored.Status != "interrupted" || stored.FilesOK != 2 || stored.LastPath != f.files[1] {
+		t.Fatalf("released run must keep only its committed batch: %#v, %v", stored, err)
+	}
+	// No 5-minute wait: the run resumes at once.
+	resumed, err := f.verify(t, verify.Options{Resume: true})
+	if err != nil || resumed.ID != run.ID || resumed.Status != "complete" || resumed.FilesOK != int64(len(f.files)) {
+		t.Fatalf("resume after release: %v, %#v", err, resumed)
 	}
 }
 

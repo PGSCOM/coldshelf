@@ -294,8 +294,17 @@ function verifyProblemsHTML(report) {
 
 const finishedJobStatuses = ["complete", "failed", "interrupted"];
 
-function isResumable(run) {
-  return Boolean(run) && (run.status === "interrupted" || run.status === "running");
+// Matches catalog.VerifyStaleAfter: a running run whose heartbeat is within
+// this window (either way: the server and this page share the clock) belongs
+// to a live process, here a CLI verify, since this server has no job for it.
+const verifyStaleMs = 5 * 60 * 1000;
+
+// verifyFormMode is "new", "resume" (interrupted, or running but abandoned)
+// or "busy" (another process is verifying the drive right now).
+function verifyFormMode(run, now = Date.now()) {
+  if (!run || (run.status !== "interrupted" && run.status !== "running")) return "new";
+  if (run.status === "running" && Math.abs(now - new Date(run.updated_at).getTime()) <= verifyStaleMs) return "busy";
+  return "resume";
 }
 
 function activeVerifyJob(jobs, driveId) {
@@ -323,7 +332,7 @@ function verifyProgressView(job) {
 
 function verifyJobMessage(job) {
   if (job.status === "complete") return "Verification complete.";
-  if (job.status === "interrupted" && job.cancel_requested) return "Verification stopped. Resume it whenever the drive is mounted.";
+  if (job.status === "interrupted" && job.cancel_requested && !/could not be released/.test(job.error || "")) return "Verification stopped. Resume it whenever the drive is mounted.";
   return `Verification ${job.status}: ${job.error}`;
 }
 
@@ -344,10 +353,18 @@ function showVerifyControls(drive, run, job) {
     state.verifyTimer = setTimeout(() => pollVerifyJob(job.id, drive), 700);
     return;
   }
+  const mode = verifyFormMode(run);
+  if (mode === "busy") {
+    // Nothing here could start: show who holds the drive and look again soon.
+    $("#verify-form").hidden = true;
+    showVerifyMessage("Another verify holds this drive: a command-line verify, or one that stopped while the catalog was locked (freed 5 minutes after its last heartbeat). This view checks again every 15 seconds.");
+    state.verifyTimer = setTimeout(() => { if (state.selectedDrive === drive) loadVerification(); }, 15000);
+    return;
+  }
   const mount = $("#verify-mount");
   if (state.verifyFormDrive !== drive.id || !mount.value) mount.value = run?.mount_path || drive.source_path || "";
   state.verifyFormDrive = drive.id;
-  const resumable = isResumable(run);
+  const resumable = mode === "resume";
   $("#verify-start").textContent = resumable ? "Resume verification" : "Verify drive";
   $("#verify-start").dataset.resume = String(resumable);
   $("#verify-restart").hidden = !resumable;
@@ -517,6 +534,23 @@ function openScanDialog(drive = null) {
   $("#scan-progress").classList.toggle("hidden", !state.scanJob);
   $("#start-scan").disabled = Boolean(state.scanJob);
   dialog.showModal();
+  if (!state.scanJob) adoptRunningScan();
+}
+
+function activeScanJob(jobs) {
+  return jobs.find((job) => job.kind === "scan" && !finishedJobStatuses.includes(job.status)) || null;
+}
+
+// adoptRunningScan picks up a scan this server is still running (after a
+// page reload, say), so its progress and Stop are back in the dialog.
+async function adoptRunningScan() {
+  let job;
+  try { job = activeScanJob(await api("/api/jobs")); } catch { return; } // the dialog works without it
+  if (!job || state.scanJob) return;
+  setScanJob(job.id);
+  $("#scan-progress").classList.remove("hidden");
+  $("#start-scan").disabled = true;
+  pollJob(job.id);
 }
 
 function setScanJob(id) {
