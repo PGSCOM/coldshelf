@@ -27,6 +27,9 @@ func TestRestoreCommandExitCodes(t *testing.T) {
 	}
 	dbPath := seedRestoreDrive(t, root)
 	dest := filepath.Join(shm, "out")
+	if err := os.Mkdir(dest, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	var stdout bytes.Buffer
 	err = run([]string{"restore", "Cold 1", "--path", root, "--dest", dest, "--prefix", "docs", "--db", dbPath}, &stdout, io.Discard)
 	if exitCode(err) != 0 || !strings.Contains(stdout.String(), "Restored:    2") {

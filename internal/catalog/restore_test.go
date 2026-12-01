@@ -57,6 +57,9 @@ func TestOpenMigratesPreservationVersionFourCatalog(t *testing.T) {
 		ExpectedHash: "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", Size: 3}}); err != nil {
 		t.Fatal(err)
 	}
+	if events, err := db.DriveEvents(ctx, drive.ID, 10); err != nil || len(events) != 2 || events[0].Kind != catalog.EventRestored {
+		t.Fatalf("restored event: %#v, %v", events, err)
+	}
 	if err := db.SaveRestoreProgress(ctx, run.UpdatedAt, next, nil); !errors.Is(err, catalog.ErrRestoreRunNotRunning) {
 		t.Fatalf("a finished run was saved again: %v", err)
 	}
@@ -157,5 +160,23 @@ func TestPublishCopyFallbackKeepsModeAndTime(t *testing.T) {
 	}
 	if err := catalog.PublishNoReplace(temp, final); !errors.Is(err, fs.ErrExist) {
 		t.Fatalf("second publish: %v", err)
+	}
+}
+
+// Not parallel: it swaps the package-level publish functions. Restore never
+// uses the non-atomic copy: without rename or link it gets an error.
+func TestPublishNoReplaceAtomicNeverCopies(t *testing.T) {
+	restore := catalog.SetLinkFileForTest(func(string, string) error { return errors.New("no hard links") })
+	defer restore()
+	dir := t.TempDir()
+	temp, final := filepath.Join(dir, ".temp"), filepath.Join(dir, "final")
+	if err := os.WriteFile(temp, []byte("data"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := catalog.PublishNoReplaceAtomic(temp, final); !errors.Is(err, catalog.ErrNoAtomicPublish) {
+		t.Fatalf("publish without rename or link: %v", err)
+	}
+	if _, err := os.Lstat(final); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("something was published: %v", err)
 	}
 }

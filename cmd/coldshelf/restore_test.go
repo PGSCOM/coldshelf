@@ -67,12 +67,17 @@ func TestRestoreCommandRefusesTheSameFilesystem(t *testing.T) {
 	t.Parallel()
 	root := filepath.Join(t.TempDir(), "drive")
 	dbPath := seedRestoreDrive(t, root)
-	dest := filepath.Join(t.TempDir(), "out")
+	dest := t.TempDir()
 	err := run([]string{"restore", "Cold 1", "--path", root, "--dest", dest, "--db", dbPath}, io.Discard, io.Discard)
 	if exitCode(err) != 1 || !strings.Contains(err.Error(), "same filesystem") {
 		t.Fatalf("exit %d: %v", exitCode(err), err)
 	}
-	if _, err := os.Lstat(dest); !errors.Is(err, fs.ErrNotExist) {
-		t.Fatal("a refused restore created its destination")
+	if entries, _ := os.ReadDir(dest); len(entries) != 0 {
+		t.Fatal("a refused restore wrote to its destination")
+	}
+	missing := filepath.Join(dest, "not-mounted")
+	err = run([]string{"restore", "Cold 1", "--path", root, "--dest", missing, "--db", dbPath}, io.Discard, io.Discard)
+	if _, statErr := os.Lstat(missing); exitCode(err) != 1 || !errors.Is(statErr, fs.ErrNotExist) {
+		t.Fatalf("missing destination: exit %d (%v), created: %v", exitCode(err), err, statErr)
 	}
 }

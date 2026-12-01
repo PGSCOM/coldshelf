@@ -250,7 +250,7 @@ func CheckDrive(ctx context.Context, c *catalog.Catalog, drive catalog.Drive, sn
 	if err := check.Err(drive.Name, mount); err != nil && !force {
 		return nil, fmt.Errorf("%w: %w", ErrRefused, err)
 	}
-	if err := looksLikeDrive(ctx, c, root, snapshotID, drive.Name, mount); err != nil {
+	if err := LooksLikeDrive(ctx, c, root, snapshotID, drive.Name, mount); err != nil {
 		return nil, err
 	}
 	return identities, nil
@@ -273,14 +273,14 @@ func CheckContent(ctx context.Context, c *catalog.Catalog, driveID, mount string
 		return fmt.Errorf("%w: open mount: %w", ErrRefused, err)
 	}
 	defer root.Close()
-	return looksLikeDrive(ctx, c, root, *drive.LatestSnapshotID, drive.Name, mount)
+	return LooksLikeDrive(ctx, c, root, *drive.LatestSnapshotID, drive.Name, mount)
 }
 
-// looksLikeDrive refuses, before anything is read or recorded, a mount on
+// LooksLikeDrive refuses (ErrRefused), before anything is read or recorded, a mount on
 // which fewer than half of the reference snapshot's top-level entries exist.
 // OS artefacts (lost+found, recycle bins, ...) exist on almost every volume, so
 // they only count when the snapshot has nothing else at the top level.
-func looksLikeDrive(ctx context.Context, c *catalog.Catalog, root *os.Root, snapshotID int64, driveName, mount string) error {
+func LooksLikeDrive(ctx context.Context, c *catalog.Catalog, root *os.Root, snapshotID int64, driveName, mount string) error {
 	// ponytail: samples the first 1000 top-level entries.
 	entries, err := c.ListEntries(ctx, snapshotID, "", 1000, 0)
 	if err != nil {

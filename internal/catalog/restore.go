@@ -21,6 +21,7 @@ type RestoreCounts struct {
 	FilesUnreadable int64 `json:"files_unreadable"`
 	FilesSkipped    int64 `json:"files_skipped"`
 	FilesUnhashed   int64 `json:"files_unhashed"`
+	FilesUnwritable int64 `json:"files_unwritable"`
 	BytesWritten    int64 `json:"bytes_written"`
 }
 
@@ -35,15 +36,17 @@ func (c *RestoreCounts) Add(other RestoreCounts) {
 	c.FilesUnreadable += other.FilesUnreadable
 	c.FilesSkipped += other.FilesSkipped
 	c.FilesUnhashed += other.FilesUnhashed
+	c.FilesUnwritable += other.FilesUnwritable
 	c.BytesWritten += other.BytesWritten
 }
 
 // Problems counts cataloged files that were not restored: conflicts,
-// corrupt, missing or unreadable sources and refused unhashed files. Skipped
+// corrupt, missing or unreadable sources, refused unhashed files and names the
+// destination cannot hold (unwritable). Skipped
 // entries (symbolic links, pipes, sockets, devices) are reported but are not
 // problems: restore copies regular files by design.
 func (c RestoreCounts) Problems() int64 {
-	return c.FilesConflict + c.FilesCorrupt + c.FilesMissing + c.FilesUnreadable + c.FilesUnhashed
+	return c.FilesConflict + c.FilesCorrupt + c.FilesMissing + c.FilesUnreadable + c.FilesUnhashed + c.FilesUnwritable
 }
 
 // Files counts every entry the run has dealt with.
@@ -106,7 +109,7 @@ var ErrRestoreBusy = errors.New("another restore is running")
 
 const restoreRunSelect = `SELECT id, drive_id, snapshot_id, mount_path, dest_path, selection, allow_unhashed, status, last_path,
 	files_restored, files_present, files_unverified, files_conflict, files_corrupt, files_missing, files_unreadable,
-	files_skipped, files_unhashed, bytes_written, started_at, updated_at, COALESCE(completed_at, 0), failure FROM restore_runs`
+	files_skipped, files_unhashed, files_unwritable, bytes_written, started_at, updated_at, COALESCE(completed_at, 0), failure FROM restore_runs`
 
 func scanRestoreRun(row rowScanner) (RestoreRun, error) {
 	var run RestoreRun
@@ -114,7 +117,7 @@ func scanRestoreRun(row rowScanner) (RestoreRun, error) {
 	var started, updated, completed int64
 	if err := row.Scan(&run.ID, &run.DriveID, &run.SnapshotID, &run.MountPath, &run.DestPath, &selection, &run.AllowUnhashed,
 		&run.Status, &run.LastPath, &run.FilesRestored, &run.FilesPresent, &run.FilesUnverified, &run.FilesConflict,
-		&run.FilesCorrupt, &run.FilesMissing, &run.FilesUnreadable, &run.FilesSkipped, &run.FilesUnhashed, &run.BytesWritten,
+		&run.FilesCorrupt, &run.FilesMissing, &run.FilesUnreadable, &run.FilesSkipped, &run.FilesUnhashed, &run.FilesUnwritable, &run.BytesWritten,
 		&started, &updated, &completed, &run.Failure); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return RestoreRun{}, errRestoreRunNotFound
@@ -178,6 +181,11 @@ func checkRestoreFree(ctx context.Context, tx *sql.Tx, self int64, driveID, dest
 		now, abandonedFailure, self, driveID, dest, oldest, newest); err != nil {
 		return fmt.Errorf("interrupt abandoned restore: %w", err)
 	}
+	if id, updated, err := liveRunOn(ctx, tx, "verify_runs", driveID, now); err != nil {
+		return fmt.Errorf("check running verification: %w", err)
+	} else if id != 0 {
+		return liveRunError(ErrRestoreBusy, fmt.Sprintf("verification %d of this drive", id), updated, now)
+	}
 	var busyID, busyUpdated int64
 	var busyDest string
 	err := tx.QueryRowContext(ctx, `SELECT id, updated_at, dest_path FROM restore_runs
@@ -189,13 +197,34 @@ func checkRestoreFree(ctx context.Context, tx *sql.Tx, self int64, driveID, dest
 	if err != nil {
 		return fmt.Errorf("check running restore: %w", err)
 	}
+	return liveRunError(ErrRestoreBusy, fmt.Sprintf("restore run %d (into %s)", busyID, busyDest), busyUpdated, now)
+}
+
+// liveRunError explains that a live run (with a heartbeat younger than
+// VerifyStaleAfter) holds the drive or destination.
+func liveRunError(kind error, what string, busyUpdated, now int64) error {
 	age := fmt.Sprintf("last heartbeat %ds ago", now-busyUpdated)
 	if busyUpdated > now {
 		age = fmt.Sprintf("last heartbeat stamped %ds ahead of this clock", busyUpdated-now)
 	}
 	wait := VerifyStaleAfter - time.Duration(now-busyUpdated)*time.Second + time.Second
-	return fmt.Errorf("%w: restore run %d (into %s) is running in another process (%s); stop it there, or, if that process is gone, retry in %s",
-		ErrRestoreBusy, busyID, busyDest, age, max(wait, time.Second))
+	return fmt.Errorf("%w: %s is running in another process (%s); stop it there, or, if that process is gone, retry in %s",
+		kind, what, age, max(wait, time.Second))
+}
+
+// liveRunOn returns the newest run of table (verify_runs or restore_runs)
+// that is running on the drive with a fresh heartbeat, or 0. Restore and
+// verify share the drive: two sequential readers would thrash one spindle.
+func liveRunOn(ctx context.Context, q interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, table, driveID string, now int64) (id, updated int64, err error) {
+	oldest, newest := staleBounds(now)
+	err = q.QueryRowContext(ctx, `SELECT id, updated_at FROM `+table+` WHERE drive_id=? AND status='running'
+		AND NOT `+staleHeartbeat+` ORDER BY id DESC LIMIT 1`, driveID, oldest, newest).Scan(&id, &updated)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, 0, nil
+	}
+	return id, updated, err
 }
 
 // ResumableRestoreRun returns the drive's latest restore if it is running or
@@ -274,16 +303,30 @@ func (c *Catalog) SaveRestoreProgress(ctx context.Context, since time.Time, run 
 		}
 		updated, err := tx.ExecContext(ctx, `UPDATE restore_runs SET status=?, last_path=?,
 			files_restored=?, files_present=?, files_unverified=?, files_conflict=?, files_corrupt=?, files_missing=?,
-			files_unreadable=?, files_skipped=?, files_unhashed=?, bytes_written=?, updated_at=?, completed_at=?, failure=?
+			files_unreadable=?, files_skipped=?, files_unhashed=?, files_unwritable=?, bytes_written=?, updated_at=?, completed_at=?, failure=?
 			WHERE id=? AND status='running' AND updated_at=?`,
 			run.Status, run.LastPath, run.FilesRestored, run.FilesPresent, run.FilesUnverified, run.FilesConflict, run.FilesCorrupt,
-			run.FilesMissing, run.FilesUnreadable, run.FilesSkipped, run.FilesUnhashed, run.BytesWritten, run.UpdatedAt.Unix(),
+			run.FilesMissing, run.FilesUnreadable, run.FilesSkipped, run.FilesUnhashed, run.FilesUnwritable, run.BytesWritten, run.UpdatedAt.Unix(),
 			completed, run.Failure, run.ID, since.Unix())
 		if err != nil {
 			return fmt.Errorf("save restore progress: %w", err)
 		}
 		if changed, err := updated.RowsAffected(); err != nil || changed != 1 {
 			return fmt.Errorf("%w (run %d)", ErrRestoreRunNotRunning, run.ID)
+		}
+		if run.Status != "running" {
+			summary := fmt.Sprintf("Restore %d into %s %s: %s", run.ID, run.DestPath, run.Status, run.Failure)
+			if run.Status == "complete" {
+				summary = fmt.Sprintf("Restore %d into %s complete: %d restored, %d present, %d problems", run.ID, run.DestPath,
+					run.FilesRestored+run.FilesUnverified, run.FilesPresent, run.Problems())
+			}
+			if err := insertDriveEvent(ctx, tx, run.DriveID, EventRestored, summary, map[string]any{
+				"run_id": run.ID, "snapshot_id": run.SnapshotID, "dest": run.DestPath, "status": run.Status,
+				"restored": run.FilesRestored, "unverified": run.FilesUnverified, "present": run.FilesPresent,
+				"problems": run.Problems(), "failure": run.Failure,
+			}); err != nil {
+				return err
+			}
 		}
 		if len(items) == 0 {
 			return nil
@@ -301,6 +344,14 @@ func (c *Catalog) SaveRestoreProgress(ctx context.Context, since time.Time, run 
 		}
 		return nil
 	})
+}
+
+// IsRestoreDest reports whether path is the destination of an earlier
+// restore of the drive.
+func (c *Catalog) IsRestoreDest(ctx context.Context, driveID, path string) (bool, error) {
+	var found bool
+	err := c.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM restore_runs WHERE drive_id=? AND dest_path=?)`, driveID, path).Scan(&found)
+	return found, err
 }
 
 func (c *Catalog) GetRestoreRun(ctx context.Context, id int64) (RestoreRun, error) {

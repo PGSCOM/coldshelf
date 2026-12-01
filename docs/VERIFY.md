@@ -149,7 +149,9 @@ run marks it interrupted, and `--resume` continues it. If a process that was
 presumed dead wakes up, it notices on its next heartbeat or commit that the
 run has a new owner and stops without writing. With `--max-rate`, reads are
 split so each throttle wait stays near a second, and heartbeats keep flowing
-at any rate.
+at any rate. A live `coldshelf restore` from the drive (see
+[RESTORE.md](RESTORE.md)) blocks a verify the same way, and the other way
+round.
 
 The drive view shows when another process holds the drive and checks again
 every 15 seconds instead of offering Resume.

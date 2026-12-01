@@ -42,7 +42,7 @@ func parseRestoreOptions(args []string, stderr io.Writer) (restoreOptions, error
 	var prefixes stringListFlag
 	dbPath := flags.String("db", defaults, "catalog database path")
 	mount := flags.String("path", "", "directory where the drive is mounted (mount it read-only)")
-	dest := flags.String("dest", "", "directory to restore into, on another drive; created if missing, existing files are never replaced")
+	dest := flags.String("dest", "", "existing directory to restore into, on another drive; existing files are never replaced")
 	flags.Var(&prefixes, "prefix", "restore only this file or directory (relative to the drive root); repeatable")
 	filesFrom := flags.String("files-from", "", "restore the files and directories listed in FILE, one per line")
 	resume := flags.Bool("resume", false, "continue the drive's latest restore if it was interrupted")
@@ -116,6 +116,10 @@ func restoreCommand(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
+	if found, count := restore.LeftoverTemps(options.dest, 3); count > 0 {
+		fmt.Fprintf(stderr, "Warning: %d temporary file(s) left by an interrupted restore under %s (never at a final name; safe to delete): %s\n",
+			count, options.dest, strings.Join(found, ", "))
+	}
 	started := time.Now()
 	var reported time.Time
 	var last restore.Progress
@@ -188,6 +192,9 @@ func printRestoreSummary(w io.Writer, drive catalog.Drive, run catalog.RestoreRu
 		run.FilesConflict, run.FilesCorrupt)
 	fmt.Fprintf(w, "  Missing:     %d\n  Unreadable:  %d\n  Skipped:     %d (symbolic links and special files, by design)\n",
 		run.FilesMissing, run.FilesUnreadable, run.FilesSkipped)
+	if run.FilesUnwritable > 0 {
+		fmt.Fprintf(w, "  Unwritable:  %d (names the destination filesystem cannot hold)\n", run.FilesUnwritable)
+	}
 	if run.FilesUnhashed > 0 {
 		fmt.Fprintf(w, "  Unhashed:    %d (not copied; pass --allow-unhashed to copy them unverified)\n", run.FilesUnhashed)
 	}

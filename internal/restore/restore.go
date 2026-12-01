@@ -205,8 +205,11 @@ func start(ctx context.Context, c *catalog.Catalog, driveID string, options Opti
 	for _, prefix := range run.Selection {
 		r.selection[prefix] = true
 	}
-	dest, srcDev, err := checkDest(options.Dest, mount, options.deviceOf)
+	dest, destDev, err := checkDest(options.Dest, mount, options.deviceOf)
 	if err != nil {
+		return nil, err
+	}
+	if err := notSourceView(ctx, c, drive, run.SnapshotID, dest, destDev, rootInfo, options.deviceOf); err != nil {
 		return nil, err
 	}
 	if options.Resume && dest != run.DestPath {
@@ -219,21 +222,10 @@ func start(ctx context.Context, c *catalog.Catalog, driveID string, options Opti
 		return nil, err
 	}
 
-	// Every check passed: create the destination, and check it again now
-	// that it exists (it must not be, or lead to, the source filesystem).
-	if err := os.MkdirAll(dest, 0o755); err != nil {
-		return nil, refused("create destination: %v", err)
-	}
 	if r.destRoot, err = os.OpenRoot(dest); err != nil {
 		return nil, refused("open destination: %v", err)
 	}
-	if r.destDev, err = options.deviceOf(dest); err != nil {
-		return nil, refused("cannot tell which filesystem holds %s: %v", dest, err)
-	}
-	if r.destDev == srcDev {
-		return nil, refused("%s is on the same filesystem as the source mount %s; restore to another drive", dest, mount)
-	}
-	r.dest = dest
+	r.dest, r.destDev = dest, destDev
 
 	if options.Resume {
 		if err := c.ResumeRestoreRun(ctx, run.ID, mount); err != nil {
@@ -258,6 +250,23 @@ func start(ctx context.Context, c *catalog.Catalog, driveID string, options Opti
 	r.progress.PriorFiles, r.progress.PriorBytes = run.Files(), run.BytesWritten
 	started = true
 	return r, nil
+}
+
+// LeftoverTemps lists up to limit temporary files under dest that a hard
+// crash (power loss, kill -9) left behind, and how many there are. It never
+// follows symbolic links and never deletes anything.
+func LeftoverTemps(dest string, limit int) ([]string, int) {
+	var found []string
+	count := 0
+	_ = filepath.WalkDir(dest, func(path string, entry fs.DirEntry, err error) error {
+		if err == nil && !entry.IsDir() && strings.HasPrefix(entry.Name(), TempPrefix) {
+			if count++; len(found) < limit {
+				found = append(found, path)
+			}
+		}
+		return nil
+	})
+	return found, count
 }
 
 // normalize turns user prefixes into catalog paths ('/' separators, relative
@@ -299,40 +308,25 @@ func (r *restorer) selected(p string) bool {
 	return len(r.selection) == 0 || r.selection[p] || insideAny(r.selection, p)
 }
 
-// checkDest resolves dest without creating anything and refuses it when it is
-// inside the source mount, contains it, or is on the same filesystem device.
-// It returns the resolved destination and the source's device.
+// checkDest resolves dest, which must already exist (restore never creates
+// it, so a destination drive that is not mounted is not mistaken for its
+// empty mount point), and refuses it when it is inside the source mount,
+// contains it, or is on the same filesystem device. It returns the resolved
+// destination and its device.
 func checkDest(dest, mount string, deviceOf func(string) (uint64, error)) (string, uint64, error) {
 	if strings.TrimSpace(dest) == "" {
 		return "", 0, refused("--dest is required")
 	}
-	abs, err := filepath.Abs(dest)
+	resolved, err := filepath.EvalSymlinks(dest)
+	if err == nil {
+		resolved, err = filepath.Abs(resolved)
+	}
 	if err != nil {
-		return "", 0, refused("resolve destination: %v", err)
+		return "", 0, refused("destination %s must be an existing directory (restore never creates it): %v", dest, err)
 	}
-	// dest may not exist yet; resolve its deepest existing ancestor.
-	existing, rest := abs, ""
-	for {
-		if _, err := os.Lstat(existing); err == nil {
-			break
-		} else if !errors.Is(err, fs.ErrNotExist) {
-			return "", 0, refused("inspect destination: %v", err)
-		}
-		parent := filepath.Dir(existing)
-		if parent == existing {
-			return "", 0, refused("destination %s has no existing parent", abs)
-		}
-		rest = filepath.Join(filepath.Base(existing), rest)
-		existing = parent
+	if info, err := os.Stat(resolved); err != nil || !info.IsDir() {
+		return "", 0, refused("destination %s is not a directory", dest)
 	}
-	real, err := filepath.EvalSymlinks(existing)
-	if err != nil {
-		return "", 0, refused("resolve destination: %v", err)
-	}
-	if info, err := os.Stat(real); err != nil || !info.IsDir() {
-		return "", 0, refused("%s is not a directory", existing)
-	}
-	resolved := filepath.Join(real, rest)
 	realMount, err := filepath.EvalSymlinks(mount)
 	if err != nil {
 		return "", 0, refused("resolve mount: %v", err)
@@ -347,14 +341,53 @@ func checkDest(dest, mount string, deviceOf func(string) (uint64, error)) (strin
 	if err != nil {
 		return "", 0, refused("cannot tell which filesystem holds %s: %v", realMount, err)
 	}
-	destDev, err := deviceOf(real)
+	destDev, err := deviceOf(resolved)
 	if err != nil {
-		return "", 0, refused("cannot tell which filesystem holds %s: %v", real, err)
+		return "", 0, refused("cannot tell which filesystem holds %s: %v", resolved, err)
 	}
 	if srcDev == destDev {
 		return "", 0, refused("destination %s is on the same filesystem as the source mount %s; restore to another drive", resolved, realMount)
 	}
-	return resolved, srcDev, nil
+	return resolved, destDev, nil
+}
+
+// notSourceView refuses a destination that is, or sits below, another view
+// of the source drive with its own device number (a FUSE, network or pooled
+// mount of it): the destination and each ancestor up to its filesystem's
+// mount point must be neither the source root nor look like the drive (the
+// top-level check verify uses). Earlier restore destinations of the drive
+// look like it by design and are allowed. Nothing is written to find out.
+func notSourceView(ctx context.Context, c *catalog.Catalog, drive catalog.Drive, snapshotID int64, dest string, destDev uint64,
+	rootInfo os.FileInfo, deviceOf func(string) (uint64, error)) error {
+	for dir := dest; ; {
+		if info, err := os.Stat(dir); err == nil && os.SameFile(info, rootInfo) {
+			return refused("%s is the source drive itself", dir)
+		}
+		known, err := c.IsRestoreDest(ctx, drive.ID, dir)
+		if err != nil {
+			return err
+		}
+		if root, err := os.OpenRoot(dir); err == nil && !known {
+			err = verify.LooksLikeDrive(ctx, c, root, snapshotID, drive.Name, dir)
+			root.Close()
+			if err == nil {
+				return refused("%s looks like drive %s itself (another view of it, such as a FUSE, network or pooled mount?); restore to a directory on another drive", dir, drive.Name)
+			}
+			if !errors.Is(err, verify.ErrRefused) {
+				return err
+			}
+		} else if err == nil {
+			root.Close()
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return nil
+		}
+		if dev, err := deviceOf(parent); err != nil || dev != destDev {
+			return nil // dir is the destination filesystem's mount point
+		}
+		dir = parent
+	}
 }
 
 // within reports whether child is parent or inside it.
@@ -449,9 +482,20 @@ func (r *restorer) restore(ctx context.Context, entry catalog.Entry) (*catalog.R
 			counts.FilesSkipped = 1
 		case "unhashed":
 			counts.FilesUnhashed = 1
+		case "unwritable":
+			counts.FilesUnwritable = 1
 		}
 		return item, counts, nil
 	}
+	// One name the destination cannot hold is that file's problem; anything
+	// else (full, read-only, gone) stops the run.
+	destFail := func(err error) (*catalog.RestoreItem, catalog.RestoreCounts, error) {
+		if nameError(err) {
+			return problem("unwritable", "the destination cannot hold this name: "+err.Error())
+		}
+		return nil, counts, destError(err)
+	}
+	fatal := func(err error) bool { return ctx.Err() != nil || errors.Is(err, catalog.ErrRestoreRunNotRunning) }
 	if entry.Kind != "file" {
 		return problem("skipped", "symbolic link in the catalog; restore copies regular files only")
 	}
@@ -468,32 +512,44 @@ func (r *restorer) restore(ctx context.Context, entry catalog.Entry) (*catalog.R
 	// changed, and the drive is not read for it.
 	dir := filepath.Dir(name)
 	if message, err := r.ensureDir(dir); err != nil {
-		return nil, counts, err
+		return destFail(err)
 	} else if message != "" {
 		return problem("conflict", message)
 	}
 	if info, err := r.destRoot.Lstat(name); err == nil {
-		switch {
-		case !info.Mode().IsRegular():
+		if !info.Mode().IsRegular() {
 			return problem("conflict", "the destination exists and is not a regular file; left untouched")
-		case !hashed:
-			return problem("conflict", "the destination exists and, without a catalog SHA-256, cannot be compared; left untouched")
 		}
-		hash, err := r.hashDest(ctx, name)
+		want := entry.Hash
+		if !hashed {
+			// No catalog hash: the source's bytes decide, so a rerun or a
+			// resume finds restore's own unverified copies present.
+			sourceInfo, err := r.src.Lstat(name)
+			if err != nil || !sourceInfo.Mode().IsRegular() {
+				return problem("conflict", "the destination exists and, without a catalog SHA-256 or a readable source, cannot be compared; left untouched")
+			}
+			if want, err = r.hashFile(ctx, r.src, name, true); err != nil {
+				if fatal(err) {
+					return nil, counts, err
+				}
+				return problem("unreadable", err.Error())
+			}
+		}
+		hash, err := r.hashFile(ctx, r.destRoot, name, false)
 		if err != nil {
-			if ctx.Err() != nil || errors.Is(err, catalog.ErrRestoreRunNotRunning) {
+			if fatal(err) {
 				return nil, counts, err
 			}
 			return problem("conflict", "the destination exists but cannot be read: "+err.Error())
 		}
-		if hash == entry.Hash {
+		if hash == want {
 			counts.FilesPresent = 1
 			return nil, counts, nil
 		}
 		item.ActualHash = hash
 		return problem("conflict", "the destination holds different content; left untouched")
 	} else if !errors.Is(err, fs.ErrNotExist) {
-		return nil, counts, destError(err)
+		return destFail(err)
 	}
 
 	info, err := r.src.Lstat(name)
@@ -520,10 +576,10 @@ func (r *restorer) restore(ctx context.Context, entry catalog.Entry) (*catalog.R
 	tempName := filepath.Join(dir, TempPrefix+rand.Text())
 	temp, err := r.destRoot.OpenFile(tempName, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o644)
 	if err != nil {
-		return nil, counts, destError(err)
+		return destFail(err)
 	}
 	// Whatever happens, the temporary name goes: after a rename it is already
-	// gone, after a link or copy publish it is a second name or a copy.
+	// gone, after a link publish it is a second name.
 	defer func() {
 		temp.Close()
 		_ = r.destRoot.Remove(tempName)
@@ -573,12 +629,16 @@ func (r *restorer) restore(ctx context.Context, entry catalog.Entry) (*catalog.R
 			return nil, counts, destError(err)
 		}
 	}
-	// Never a plain rename: PublishNoReplace refuses atomically when a file
-	// appeared at the final path meanwhile, and syncs the directory.
-	if err := catalog.PublishNoReplace(tempPath, finalPath); errors.Is(err, fs.ErrExist) {
+	// Never a plain rename, and never the non-atomic copy fallback: the
+	// no-replace rename or link refuses when a file appeared at the final
+	// path meanwhile; a destination with neither stops the run.
+	if err := catalog.PublishNoReplaceAtomic(tempPath, finalPath); errors.Is(err, fs.ErrExist) {
 		return problem("conflict", "a file appeared at the destination during the restore; left untouched")
 	} else if err != nil {
-		return nil, counts, destError(err)
+		return destFail(err)
+	}
+	if err := r.syncDir(dir); err != nil {
+		return nil, counts, destError(fmt.Errorf("flush directory %s: %w", filepath.ToSlash(dir), err))
 	}
 	counts.BytesWritten = read
 	if !hashed {
@@ -604,41 +664,62 @@ func (r *restorer) ensureDir(dir string) (string, error) {
 	err := r.destRoot.Mkdir(dir, 0o755)
 	created := err == nil
 	if err != nil && !errors.Is(err, fs.ErrExist) {
-		return "", destError(err)
+		return "", err
 	}
 	info, err := r.destRoot.Lstat(dir)
 	if err != nil {
-		return "", destError(err)
+		return "", err
 	}
 	if !info.IsDir() {
 		return filepath.ToSlash(dir) + " exists in the destination and is not a directory; nothing written below it", nil
 	}
 	dev, err := r.options.deviceOf(filepath.Join(r.dest, dir))
 	if err != nil {
-		return "", destError(err)
+		return "", err
 	}
 	if dev != r.destDev {
 		return filepath.ToSlash(dir) + " in the destination is on another filesystem (a mount point); nothing written below it", nil
 	}
 	if created {
-		// Persist the new entry where the platform can sync a directory.
-		if parent, err := r.destRoot.Open(filepath.Dir(dir)); err == nil {
-			_ = parent.Sync()
-			_ = parent.Close()
+		if err := r.syncDir(filepath.Dir(dir)); err != nil {
+			return "", fmt.Errorf("flush directory %s: %w", filepath.ToSlash(filepath.Dir(dir)), err)
 		}
 	}
 	r.dirs[dir] = true
 	return "", nil
 }
 
-// hashDest reads an existing destination file, read-only, to compare it.
-func (r *restorer) hashDest(ctx context.Context, name string) (string, error) {
-	file, err := r.destRoot.Open(name)
+// syncDir flushes a destination directory (relative) so new entries in it
+// survive a power loss; filesystems that cannot sync a directory are skipped.
+func (r *restorer) syncDir(dir string) error {
+	file, err := r.destRoot.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	if err := file.Sync(); err != nil && !ignorableSyncError(err) {
+		return err
+	}
+	return nil
+}
+
+// hashFile reads a file read-only to compare it: an existing destination
+// file, or (source) a drive file, throttled and without updating its atime.
+func (r *restorer) hashFile(ctx context.Context, root *os.Root, name string, source bool) (string, error) {
+	open := root.Open
+	if source {
+		open = func(name string) (*os.File, error) { return verify.OpenReadOnly(root, name) }
+	}
+	file, err := open(name)
 	if err != nil {
 		return "", err
 	}
 	defer file.Close()
-	hash, _, err := scanner.FullHash(ctx, &progressReader{r: r, src: file})
+	var reader io.Reader = file
+	if source {
+		reader = throttle.Reader(ctx, file, r.limiter)
+	}
+	hash, _, err := scanner.FullHash(ctx, &progressReader{r: r, src: reader})
 	r.reading = 0
 	return hash, err
 }

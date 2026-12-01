@@ -135,6 +135,7 @@ var preservationSchemaStatements = []string{
 			files_unreadable INTEGER NOT NULL DEFAULT 0,
 			files_skipped INTEGER NOT NULL DEFAULT 0,
 			files_unhashed INTEGER NOT NULL DEFAULT 0,
+			files_unwritable INTEGER NOT NULL DEFAULT 0,
 			bytes_written INTEGER NOT NULL DEFAULT 0,
 			started_at INTEGER NOT NULL,
 			updated_at INTEGER NOT NULL,
@@ -145,7 +146,7 @@ var preservationSchemaStatements = []string{
 	`CREATE TABLE IF NOT EXISTS restore_items (
 			run_id INTEGER NOT NULL REFERENCES restore_runs(id) ON DELETE CASCADE,
 			path TEXT NOT NULL,
-			outcome TEXT NOT NULL CHECK (outcome IN ('unverified','conflict','corrupt_source','missing','unreadable','skipped','unhashed')),
+			outcome TEXT NOT NULL CHECK (outcome IN ('unverified','conflict','corrupt_source','missing','unreadable','skipped','unhashed','unwritable')),
 			expected_hash TEXT NOT NULL,
 			actual_hash TEXT NOT NULL DEFAULT '',
 			size INTEGER NOT NULL,

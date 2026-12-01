@@ -1,13 +1,20 @@
 # Restoring files from a drive
 
 `coldshelf restore` copies files of a cataloged drive to a directory on
-another disk, and proves every copy against the catalog's SHA-256 before it
-appears there. It is the safe way to get data back from a cold drive, or to
+another disk. Every copy is verified while it is written: the bytes handed to
+the destination are hashed and must match the catalog's SHA-256 before the
+file appears under its name (they are not read back from the destination
+afterwards). It is the safe way to get data back from a cold drive, or to
 move it to a new one.
 
 ```console
+mkdir /srv/restored/archive03
 coldshelf restore "Archive 03" --path /mnt/archive03 --dest /srv/restored/archive03
 ```
+
+The destination must already exist: restore never creates it, so a
+destination drive that is not mounted is not mistaken for its empty mount
+point on the system disk.
 
 ## What it never does
 
@@ -17,14 +24,24 @@ coldshelf restore "Archive 03" --path /mnt/archive03 --dest /srv/restored/archiv
   `sudo mount -o ro,noatime /dev/sdX1 /mnt/archive03`.
 - **It never replaces, renames, changes or deletes an existing file** in the
   destination. A file already there is read and compared:
-  - same SHA-256: *present*, left as is;
-  - different content, a directory, a symbolic link, or no catalog SHA-256 to
-    compare with: *conflict*, left untouched and listed.
+  - same SHA-256 as the catalog (or, for files without a catalog SHA-256
+    restored with `--allow-unhashed`, the same bytes as the source): *present*,
+    left as is;
+  - different content, a directory or a symbolic link: *conflict*, left
+    untouched and listed.
 - **It never follows a symbolic link in the destination**, and never writes
   below a directory that is a mount point of another filesystem.
 - **It refuses a destination on the source drive**: inside the mount,
-  containing the mount, or anywhere on the same filesystem (same device).
-  The checks run before anything is created, the destination included.
+  containing the mount, or anywhere on the same filesystem (same device). It
+  also refuses a destination that is, or sits below, another view of the
+  drive with its own device number (a FUSE, network or pooled mount such as
+  mergerfs): the destination and each directory above it, up to its
+  filesystem's mount point, must not be the drive's root nor look like the
+  drive (most of the snapshot's top-level names present, the check verify
+  uses). The destination of an earlier restore of the same drive looks like
+  the drive by design and is allowed; any other directory that already holds
+  most of the drive's top-level names is refused. Nothing is written to the
+  destination to find out.
 
 ## How a file is restored
 
@@ -40,15 +57,24 @@ coldshelf restore "Archive 03" --path /mnt/archive03 --dest /srv/restored/archiv
    refuses to replace anything (Linux `renameat2(RENAME_NOREPLACE)`, macOS
    `renamex_np(RENAME_EXCL)`, Windows `MoveFileEx` without replace; else a
    hard link). If a file appeared at that name in the meantime, it is left
-   alone and reported as a *conflict*. The directory is flushed afterwards.
+   alone and reported as a *conflict*. The directory is flushed afterwards;
+   a failed flush stops the run.
 
 A crash, Ctrl-C or `SIGTERM` at any point therefore never leaves a partial
 file under a final name. Ctrl-C and `SIGTERM` remove the temporary file; a
 hard crash (power loss, `kill -9`) can leave one `.coldshelf-restore-*` file
-behind, which is safe to delete. On filesystems that support neither the
-no-replace rename nor hard links (rare: some FAT/exFAT drivers), the last
-resort is a copy into a file created with `O_EXCL`: it still never replaces
-anything, but it is not atomic.
+behind. The next restore into that destination warns about such files; they
+are never at a final name and are safe to delete.
+
+A destination filesystem that supports neither the no-replace rename nor hard
+links (some FUSE, FAT/exFAT and network filesystems) stops the run with
+"cannot be published without risking a partial file": restore never falls
+back to a non-atomic copy.
+
+A name the destination filesystem cannot hold (too long, or characters it
+rejects, such as `?` or `:` on exFAT) is reported *unwritable* and the run
+goes on; errors that affect the whole destination (full, read-only, gone)
+stop it, and it can be resumed.
 
 Restored files get the permissions `0644` (minus your umask), and new
 directories `0755`. Empty directories, ownership and extended attributes are
@@ -93,8 +119,9 @@ or `--allow-unhashed` with `--resume` is refused). Files published just
 before an interruption are found again on resume and counted as *present*.
 
 Only one restore at a time may read a given drive or write a given
-destination, across processes: a second one is refused while the first is
-alive. A run whose process died without a trace is taken over after 5 minutes
+destination, and a restore and a verification of the same drive never run
+together (two readers would thrash one disk), across processes: the second
+one is refused while the first is alive. A run whose process died without a trace is taken over after 5 minutes
 without a heartbeat.
 
 The drive is checked before anything is read, like `verify`: its physical
@@ -104,7 +131,8 @@ its top-level entries.
 ## The report and exit status
 
 The summary counts restored, present, unverified, conflict, corrupt, missing,
-unreadable, skipped (symbolic links, special files) and unhashed files, and
+unreadable, unwritable, skipped (symbolic links, special files) and unhashed
+files, and
 lists the problems. For a corrupt, missing or unreadable file it lists other
 places in the catalog that hold the same SHA-256, verified copies first (a
 copy is *verified* when that drive's latest complete verification checked it
@@ -117,7 +145,8 @@ the same destination with `--prefix`.
 | 2 | The run completed but some files were not restored, or the selection held no file |
 | 1 | Refused, or interrupted (resume with `--resume`) |
 
-`--json` prints the run and its items. The server exposes the history
+Each finished or interrupted run is recorded in the drive's event history
+(`coldshelf events`). `--json` prints the run and its items. The server exposes the history
 read-only: `GET /api/drives/{id}/restores` and
 `GET /api/restores/{id}/items`. Restores are started from the command line
 only.

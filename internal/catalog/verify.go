@@ -161,6 +161,9 @@ func (c *Catalog) StartVerifyRun(ctx context.Context, driveID string, snapshotID
 		if !errors.Is(err, sql.ErrNoRows) {
 			return fmt.Errorf("check running verification: %w", err)
 		}
+		if err := restoreHoldsDrive(ctx, tx, driveID, now); err != nil {
+			return err
+		}
 		inserted, err := tx.ExecContext(ctx, `INSERT INTO verify_runs
 			(drive_id, snapshot_id, mount_path, status, started_at, updated_at) VALUES(?,?,?,'running',?,?)`,
 			driveID, snapshotID, mountPath, now, now)
@@ -211,6 +214,11 @@ func (c *Catalog) HasFullHashes(ctx context.Context, snapshotID int64) (bool, er
 // with a recent heartbeat belongs to a live process: ErrVerifyBusy.
 func (c *Catalog) ResumeVerifyRun(ctx context.Context, id int64, mountPath string) error {
 	now := time.Now().Unix()
+	if run, err := c.GetVerifyRun(ctx, id); err != nil {
+		return err
+	} else if err := restoreHoldsDrive(ctx, c.db, run.DriveID, now); err != nil {
+		return err
+	}
 	oldest, newest := staleBounds(now)
 	result, err := c.db.ExecContext(ctx, `UPDATE verify_runs SET status='running', failure='', mount_path=?, updated_at=?
 		WHERE id=? AND (status='interrupted' OR (status='running' AND `+staleHeartbeat+`))
@@ -224,6 +232,21 @@ func (c *Catalog) ResumeVerifyRun(ctx context.Context, id int64, mountPath strin
 			return verifyBusyError(id, run.UpdatedAt.Unix(), now)
 		}
 		return fmt.Errorf("verification run %d can no longer be resumed", id)
+	}
+	return nil
+}
+
+// restoreHoldsDrive refuses (ErrVerifyBusy) while a live restore reads the
+// drive.
+func restoreHoldsDrive(ctx context.Context, q interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, driveID string, now int64) error {
+	id, updated, err := liveRunOn(ctx, q, "restore_runs", driveID, now)
+	if err != nil {
+		return fmt.Errorf("check running restore: %w", err)
+	}
+	if id != 0 {
+		return liveRunError(ErrVerifyBusy, fmt.Sprintf("restore run %d from this drive", id), updated, now)
 	}
 	return nil
 }

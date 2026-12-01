@@ -3,6 +3,7 @@
 package restore
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"syscall"
@@ -19,4 +20,15 @@ func deviceOf(path string) (uint64, error) {
 		return 0, fmt.Errorf("no device number for %s", path)
 	}
 	return uint64(stat.Dev), nil
+}
+
+// nameError reports an error that belongs to one name the destination cannot
+// hold (too long, characters the filesystem rejects), not to the destination.
+func nameError(err error) bool {
+	return errors.Is(err, syscall.ENAMETOOLONG) || errors.Is(err, syscall.EINVAL) || errors.Is(err, syscall.EILSEQ)
+}
+
+// ignorableSyncError reports a directory fsync the filesystem does not support.
+func ignorableSyncError(err error) bool {
+	return errors.Is(err, syscall.EINVAL) || errors.Is(err, syscall.ENOTSUP) || errors.Is(err, syscall.EOPNOTSUPP)
 }

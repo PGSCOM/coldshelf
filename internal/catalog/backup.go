@@ -266,23 +266,38 @@ func (e existsError) Is(target error) bool { return target == fs.ErrExist }
 //
 // After 2 or 3 temp still exists; removing it is the caller's job.
 func PublishNoReplace(temp, final string) error {
-	err := renameNoReplace(temp, final)
-	if err != nil && !errors.Is(err, fs.ErrExist) {
-		err = linkFile(temp, final)
-	}
-	if errors.Is(err, fs.ErrExist) {
-		return existsError{final}
+	err := PublishNoReplaceAtomic(temp, final)
+	if errors.Is(err, ErrNoAtomicPublish) {
+		err = copyNoReplace(temp, final)
 	}
 	if err != nil {
-		if err := copyNoReplace(temp, final); err != nil {
-			return err
-		}
+		return err
 	}
 	// Persist the new directory entry where the platform supports syncing a
 	// directory; Windows and some filesystems reject it, which is harmless here.
 	if dir, err := os.Open(filepath.Dir(final)); err == nil {
 		_ = dir.Sync()
 		_ = dir.Close()
+	}
+	return nil
+}
+
+// ErrNoAtomicPublish reports a filesystem where neither the no-replace rename
+// nor a hard link works.
+var ErrNoAtomicPublish = errors.New("the destination filesystem supports neither a no-replace rename nor hard links, so a file cannot be published without risking a partial file")
+
+// PublishNoReplaceAtomic is steps 1 and 2 of PublishNoReplace: it never
+// copies and never syncs the directory (the caller does). Where neither step
+// works it returns ErrNoAtomicPublish, wrapping the hard-link error.
+func PublishNoReplaceAtomic(temp, final string) error {
+	err := renameNoReplace(temp, final)
+	if err != nil && !errors.Is(err, fs.ErrExist) {
+		if err = linkFile(temp, final); err != nil && !errors.Is(err, fs.ErrExist) {
+			return fmt.Errorf("%w: %w", ErrNoAtomicPublish, err)
+		}
+	}
+	if errors.Is(err, fs.ErrExist) {
+		return existsError{final}
 	}
 	return nil
 }

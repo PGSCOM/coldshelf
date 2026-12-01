@@ -40,6 +40,9 @@ func newFixture(t *testing.T, mode scanner.HashMode, names ...string) *fixture {
 		names = []string{"a.txt", "b/c.txt", "b/d.txt", "b-x.txt", "b.txt", "z/1.bin", "z/deep/4.bin"}
 	}
 	f := &fixture{root: filepath.Join(t.TempDir(), "drive"), dest: filepath.Join(t.TempDir(), "restored")}
+	if err := os.Mkdir(f.dest, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	for _, name := range names {
 		path := filepath.Join(f.root, filepath.FromSlash(name))
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -200,6 +203,14 @@ func TestRestoreCopiesEveryFileVerifiedWithItsDate(t *testing.T) {
 func TestRestoreNeverTouchesExistingFiles(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t, scanner.HashFull)
+	// A first restore makes f.dest a known destination of this drive: once it
+	// holds most of the drive's top-level names it looks like the drive, and
+	// only earlier destinations are allowed to.
+	first := f.options()
+	first.Prefixes = []string{"b-x.txt"}
+	if _, err := Run(context.Background(), f.c, f.drive.ID, first); err != nil {
+		t.Fatal(err)
+	}
 	same := filepath.Join(f.dest, "a.txt")
 	other := filepath.Join(f.dest, "b", "c.txt")
 	if err := os.MkdirAll(filepath.Dir(other), 0o755); err != nil {
@@ -225,7 +236,7 @@ func TestRestoreNeverTouchesExistingFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if run.FilesPresent != 1 || run.FilesConflict != 4 || run.FilesRestored != int64(len(f.files)-5) {
+	if run.FilesPresent != 2 || run.FilesConflict != 4 || run.FilesRestored != int64(len(f.files)-6) {
 		t.Fatalf("run = %#v", run)
 	}
 	items := f.items(t, run)
@@ -325,7 +336,7 @@ func TestRestoreInterruptedThenResumedEqualsACleanRun(t *testing.T) {
 		t.Fatalf("resume with a new selection: %v", err)
 	}
 	bad = f.options()
-	bad.Resume, bad.Dest = true, filepath.Join(t.TempDir(), "elsewhere")
+	bad.Resume, bad.Dest = true, t.TempDir()
 	if _, err := Run(context.Background(), f.c, f.drive.ID, bad); !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), "--dest") {
 		t.Fatalf("resume into another destination: %v", err)
 	}
@@ -431,9 +442,37 @@ func TestRestoreStopsWhenTheDriveDisappears(t *testing.T) {
 func TestRestoreRefusesADestinationOnTheSourceDrive(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t, scanner.HashFull)
-	outside := filepath.Join(t.TempDir(), "drive-parent")
+	outside := t.TempDir()
+	// A second view of the drive with its own device number (a FUSE, network
+	// or pooled mount), simulated by a directory that mirrors its top level.
+	view := filepath.Join(t.TempDir(), "view")
+	for _, name := range []string{"a.txt", "b/c.txt", "b-x.txt", "z/1.bin", "restored/"} {
+		path := filepath.Join(view, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.HasSuffix(name, "/") {
+			if err := os.WriteFile(path, nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	viewDevices := func(o *Options) {
+		o.deviceOf = func(path string) (uint64, error) {
+			switch {
+			case within(path, f.root):
+				return 1, nil
+			case within(path, view):
+				return 3, nil
+			}
+			return 2, nil
+		}
+	}
 	cases := map[string]func(*Options){
-		"inside the mount": func(o *Options) { o.Dest = filepath.Join(f.root, "restored") },
+		"inside the mount": func(o *Options) { o.Dest = filepath.Join(f.root, "b") },
+		"not mounted":      func(o *Options) { o.Dest = filepath.Join(outside, "not-mounted") },
+		"a view of it":     func(o *Options) { o.Dest = view; viewDevices(o) },
+		"below a view":     func(o *Options) { o.Dest = filepath.Join(view, "restored"); viewDevices(o) },
 		"the mount itself": func(o *Options) { o.Dest = f.root },
 		"containing it":    func(o *Options) { o.Dest = filepath.Dir(f.root) },
 		"same device":      func(o *Options) { o.Dest = outside; o.deviceOf = func(string) (uint64, error) { return 7, nil } },
@@ -454,12 +493,12 @@ func TestRestoreRefusesADestinationOnTheSourceDrive(t *testing.T) {
 		if !errors.Is(err, ErrRefused) || run.ID != 0 {
 			t.Fatalf("%s: run %#v, %v", name, run, err)
 		}
-		if _, err := os.Lstat(outside); !errors.Is(err, fs.ErrNotExist) {
-			t.Fatalf("%s: the destination was created before the checks passed", name)
+		if entries, _ := os.ReadDir(outside); len(entries) != 0 {
+			t.Fatalf("%s: something was written to the destination: %v", name, entries)
 		}
-	}
-	if _, err := os.Lstat(filepath.Join(f.root, "restored")); !errors.Is(err, fs.ErrNotExist) {
-		t.Fatal("something was created inside the source")
+		if entries, _ := os.ReadDir(filepath.Join(view, "restored")); len(entries) != 0 {
+			t.Fatalf("%s: something was written into the view of the drive", name)
+		}
 	}
 	if runs, err := f.c.ListRestoreRuns(context.Background(), f.drive.ID, 10); err != nil || len(runs) != 0 {
 		t.Fatalf("refusals created runs: %#v, %v", runs, err)
@@ -472,9 +511,6 @@ func TestRestoreNeverFollowsASymlinkInTheDestination(t *testing.T) {
 	}
 	t.Parallel()
 	f := newFixture(t, scanner.HashFull)
-	if err := os.MkdirAll(f.dest, 0o755); err != nil {
-		t.Fatal(err)
-	}
 	// dest/b points into the source drive: following it would write there.
 	if err := os.Symlink(filepath.Join(f.root, "b"), filepath.Join(f.dest, "b")); err != nil {
 		t.Fatal(err)
@@ -519,10 +555,13 @@ func TestRestoreSkipsSymlinksAndHandlesUnhashedFiles(t *testing.T) {
 	if got := f.restored(t); !reflect.DeepEqual(got, []string{"a.txt", "b.txt"}) {
 		t.Fatalf("files: %v", got)
 	}
-	// An existing file cannot be compared without a catalog hash.
-	options.Dest = f.dest
+	// Without a catalog hash the source's bytes decide: rerunning finds
+	// restore's own copies present, and an edited copy is a conflict.
+	if err := os.WriteFile(filepath.Join(f.dest, "b.txt"), []byte("edited"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	again, err := Run(context.Background(), f.c, f.drive.ID, options)
-	if err != nil || again.FilesConflict != 2 {
+	if err != nil || again.FilesPresent != 1 || again.FilesConflict != 1 || again.FilesUnverified != 0 {
 		t.Fatalf("again = %#v, %v", again, err)
 	}
 }
@@ -602,5 +641,73 @@ func TestNormalize(t *testing.T) {
 		if r.selected(path) != want {
 			t.Fatalf("selected(%q) != %v", path, want)
 		}
+	}
+}
+
+// A name the destination cannot hold is that file's problem; the run goes on.
+func TestRestoreReportsUnwritableNamesAndContinues(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := &fixture{root: t.TempDir(), dest: t.TempDir()}
+	var err error
+	if f.c, err = catalog.Open(filepath.Join(t.TempDir(), "catalog.db")); err != nil {
+		t.Fatal(err)
+	}
+	defer f.c.Close()
+	if f.drive, err = f.c.CreateDrive(ctx, catalog.NewDrive{Name: "Names"}); err != nil {
+		t.Fatal(err)
+	}
+	writer, err := f.c.StartSnapshot(ctx, f.drive.ID, f.root, "full")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// An imported or hostile catalog can hold names no filesystem accepts.
+	for _, name := range []string{"a.txt", "bad\x00name.txt", strings.Repeat("x", 300), "z.txt"} {
+		content := []byte("content of " + name)
+		if name == "a.txt" || name == "z.txt" {
+			if err := os.WriteFile(filepath.Join(f.root, name), content, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := writer.Add(catalog.Entry{Path: name, Name: name, Kind: "file", Size: int64(len(content)),
+			Hash: fmt.Sprintf("sha256:%x", sha256.Sum256(content))}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := writer.Complete(); err != nil {
+		t.Fatal(err)
+	}
+	run, err := Run(ctx, f.c, f.drive.ID, f.options())
+	if err != nil || run.Status != "complete" || run.FilesUnwritable != 2 || run.FilesRestored != 2 {
+		t.Fatalf("run = %#v, %v", run, err)
+	}
+	if got := f.restored(t); !reflect.DeepEqual(got, []string{"a.txt", "z.txt"}) {
+		t.Fatalf("restored %v", got)
+	}
+}
+
+func TestRestoreAndVerifyShareTheDriveLock(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, scanner.HashFull, "only.txt")
+	ctx := context.Background()
+	verifying, err := f.c.StartVerifyRun(ctx, f.drive.ID, *mustDrive(t, f).LatestSnapshotID, f.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Run(ctx, f.c, f.drive.ID, f.options()); !errors.Is(err, catalog.ErrRestoreBusy) || !strings.Contains(err.Error(), "verification") {
+		t.Fatalf("restore during a verify: %v", err)
+	}
+	verifying.Status, verifying.UpdatedAt = "interrupted", time.Now().UTC().Truncate(time.Second)
+	if err := f.c.SaveVerifyProgress(ctx, verifying.StartedAt, verifying, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.c.StartRestoreRun(ctx, catalog.RestoreRun{DriveID: f.drive.ID, SnapshotID: verifying.SnapshotID, DestPath: t.TempDir()}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := verify.Run(ctx, f.c, f.drive.ID, verify.Options{Mount: f.root, Identify: noIdentity}); !errors.Is(err, catalog.ErrVerifyBusy) {
+		t.Fatalf("verify during a restore: %v", err)
+	}
+	if _, err := verify.Run(ctx, f.c, f.drive.ID, verify.Options{Mount: f.root, Identify: noIdentity, Resume: true}); !errors.Is(err, catalog.ErrVerifyBusy) {
+		t.Fatalf("verify resume during a restore: %v", err)
 	}
 }
