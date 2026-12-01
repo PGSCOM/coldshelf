@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/CAOShurong/coldshelf/internal/catalog"
+	"github.com/CAOShurong/coldshelf/internal/throttle"
 )
 
 type HashMode string
@@ -27,6 +28,9 @@ const (
 type Options struct {
 	HashMode HashMode
 	Exclude  []string
+	// MaxRate limits hashing reads to this many bytes per second across the
+	// whole scan; zero means unlimited.
+	MaxRate int64
 }
 
 type Progress struct {
@@ -111,6 +115,7 @@ func Scan(ctx context.Context, root string, options Options, yield YieldFunc, on
 		return nil
 	}
 
+	limiter := throttle.New(options.MaxRate)
 	started := time.Now()
 	progress := Progress{StartedAt: started, LastReportedAt: started}
 	result := Result{Root: absRoot}
@@ -189,7 +194,7 @@ func Scan(ctx context.Context, root string, options Options, yield YieldFunc, on
 			// cloud placeholders) as ModeIrregular, and those must be hashed.
 			special := os.ModeNamedPipe | os.ModeSocket | os.ModeDevice | os.ModeCharDevice
 			if options.HashMode != HashNone && itemInfo.Mode()&special == 0 {
-				entry.Hash, err = hashFile(ctx, fullPath, itemInfo.Size(), options.HashMode)
+				entry.Hash, err = hashFile(ctx, fullPath, itemInfo.Size(), options.HashMode, limiter)
 				if err != nil {
 					// A cancelled scan is not a read error of this file.
 					if ctxErr := ctx.Err(); ctxErr != nil {
