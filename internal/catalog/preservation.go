@@ -18,7 +18,7 @@ import (
 // catalog that observed it. The same holds for SMART reports and drive events.
 const (
 	preservationVersionKey    = "preservation_schema_version"
-	preservationSchemaVersion = 4
+	preservationSchemaVersion = 5
 )
 
 var preservationSchemaStatements = []string{
@@ -112,6 +112,46 @@ var preservationSchemaStatements = []string{
 			raw_json TEXT NOT NULL
 		)`,
 	`CREATE INDEX IF NOT EXISTS idx_smart_reports_drive ON smart_reports(drive_id, id DESC)`,
+	// Version 5: restores of a drive's snapshot into a destination directory.
+	// selection is the JSON list of restored path prefixes ([] = everything);
+	// last_path is the resume point in BINARY path order. Only items that were
+	// not restored verified get a row (problems and unverified copies).
+	`CREATE TABLE IF NOT EXISTS restore_runs (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			drive_id TEXT NOT NULL REFERENCES drives(id) ON DELETE CASCADE,
+			snapshot_id INTEGER NOT NULL REFERENCES snapshots(id) ON DELETE CASCADE,
+			mount_path TEXT NOT NULL,
+			dest_path TEXT NOT NULL,
+			selection TEXT NOT NULL DEFAULT '[]',
+			allow_unhashed INTEGER NOT NULL DEFAULT 0,
+			status TEXT NOT NULL CHECK (status IN ('running','interrupted','failed','complete')),
+			last_path TEXT NOT NULL DEFAULT '',
+			files_restored INTEGER NOT NULL DEFAULT 0,
+			files_present INTEGER NOT NULL DEFAULT 0,
+			files_unverified INTEGER NOT NULL DEFAULT 0,
+			files_conflict INTEGER NOT NULL DEFAULT 0,
+			files_corrupt INTEGER NOT NULL DEFAULT 0,
+			files_missing INTEGER NOT NULL DEFAULT 0,
+			files_unreadable INTEGER NOT NULL DEFAULT 0,
+			files_skipped INTEGER NOT NULL DEFAULT 0,
+			files_unhashed INTEGER NOT NULL DEFAULT 0,
+			bytes_written INTEGER NOT NULL DEFAULT 0,
+			started_at INTEGER NOT NULL,
+			updated_at INTEGER NOT NULL,
+			completed_at INTEGER,
+			failure TEXT NOT NULL DEFAULT ''
+		)`,
+	`CREATE INDEX IF NOT EXISTS idx_restore_runs_drive ON restore_runs(drive_id, id DESC)`,
+	`CREATE TABLE IF NOT EXISTS restore_items (
+			run_id INTEGER NOT NULL REFERENCES restore_runs(id) ON DELETE CASCADE,
+			path TEXT NOT NULL,
+			outcome TEXT NOT NULL CHECK (outcome IN ('unverified','conflict','corrupt_source','missing','unreadable','skipped','unhashed')),
+			expected_hash TEXT NOT NULL,
+			actual_hash TEXT NOT NULL DEFAULT '',
+			size INTEGER NOT NULL,
+			message TEXT NOT NULL DEFAULT '',
+			PRIMARY KEY (run_id, path)
+		)`,
 }
 
 // migratePreservationTx creates the fork tables after the upstream migration.

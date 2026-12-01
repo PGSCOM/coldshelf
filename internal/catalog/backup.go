@@ -109,7 +109,7 @@ func (c *Catalog) Backup(ctx context.Context, dest string) (BackupResult, error)
 		}
 	}
 
-	if err := publishNoReplace(tempPath, final); err != nil {
+	if err := PublishNoReplace(tempPath, final); err != nil {
 		return BackupResult{}, err
 	}
 	result.Path = final
@@ -245,8 +245,15 @@ var (
 	linkFile        = os.Link
 )
 
-// publishNoReplace gives temp the name final only if final does not exist,
-// trying in order:
+// existsError reports a publish refused because the final path exists; it
+// matches fs.ErrExist.
+type existsError struct{ path string }
+
+func (e existsError) Error() string        { return e.path + " already exists; choose a new file" }
+func (e existsError) Is(target error) bool { return target == fs.ErrExist }
+
+// PublishNoReplace gives temp the name final only if final does not exist
+// (otherwise an error matching fs.ErrExist), trying in order:
 //  1. an atomic rename that refuses to replace (Linux renameat2
 //     RENAME_NOREPLACE, macOS renamex_np RENAME_EXCL, Windows MoveFileEx
 //     without MOVEFILE_REPLACE_EXISTING); temp is gone afterwards;
@@ -254,14 +261,17 @@ var (
 //  3. a copy into final created with O_EXCL. It never replaces either, but it
 //     is not atomic: a crash or kill during the copy can leave a partial file
 //     at final. Only reached where neither 1 nor 2 works (for example FAT/exFAT
-//     on BSDs, or a filesystem that rejects renameat2 flags and links).
-func publishNoReplace(temp, final string) error {
+//     on BSDs, or a filesystem that rejects renameat2 flags and links). The
+//     copy keeps temp's permissions and modification time.
+//
+// After 2 or 3 temp still exists; removing it is the caller's job.
+func PublishNoReplace(temp, final string) error {
 	err := renameNoReplace(temp, final)
 	if err != nil && !errors.Is(err, fs.ErrExist) {
 		err = linkFile(temp, final)
 	}
 	if errors.Is(err, fs.ErrExist) {
-		return fmt.Errorf("%s already exists; choose a new file", final)
+		return existsError{final}
 	}
 	if err != nil {
 		if err := copyNoReplace(temp, final); err != nil {
@@ -283,14 +293,22 @@ func copyNoReplace(temp, final string) error {
 		return fmt.Errorf("publish %s: %w", final, err)
 	}
 	defer source.Close()
-	target, err := os.OpenFile(final, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	info, err := source.Stat()
+	if err != nil {
+		return fmt.Errorf("publish %s: %w", final, err)
+	}
+	target, err := os.OpenFile(final, os.O_WRONLY|os.O_CREATE|os.O_EXCL, info.Mode().Perm())
 	if errors.Is(err, fs.ErrExist) {
-		return fmt.Errorf("%s already exists; choose a new file", final)
+		return existsError{final}
 	}
 	if err != nil {
 		return fmt.Errorf("publish %s: %w", final, err)
 	}
 	_, err = io.Copy(target, source)
+	if err == nil {
+		// final is the file created above with O_EXCL, so this touches only it.
+		err = os.Chtimes(final, info.ModTime(), info.ModTime())
+	}
 	if err = errors.Join(err, target.Sync(), target.Close()); err != nil {
 		// O_EXCL succeeded, so this partial file is ours.
 		_ = os.Remove(final)
