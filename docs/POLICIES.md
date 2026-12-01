@@ -25,6 +25,7 @@ coldshelf policy "Archive 03" --unretire
 | retired | date | not retired | a retired drive is never due and never counts as a copy |
 
 Retiring changes no file and deletes no catalog row; `--unretire` undoes it.
+Both are recorded in the drive's events (`coldshelf events`).
 Because it makes data look less protected, `--retire` without `--yes` is a dry
 run that shows how many contents would drop below 2 copies, how many would
 lose their last counted copy, and how many files on the drive have no full
@@ -37,9 +38,11 @@ The UI shows the policy read-only in the drive view.
 
 The verification cadence of a drive is, in order:
 
-1. its own `--verify-every-days`;
-2. 180 days if it was bought more than 5 years ago;
-3. otherwise 365 days.
+1. 180 days if its latest SMART report has warnings (see [SMART.md](SMART.md)),
+   even when its own setting is longer;
+2. its own `--verify-every-days`;
+3. 180 days if it was bought more than 5 years ago;
+4. otherwise 365 days.
 
 A drive is due when any of these holds (retired drives never are):
 
@@ -115,7 +118,8 @@ file at all; 0 otherwise; 1 on error.
 `GET /api/redundancy?min_copies=N&limit=N` returns the same report as JSON.
 The library view loads the summary (`limit=0`), which the server keeps until
 anything it reads changes (latest snapshots, policies, identities,
-verifications, or the day), so reloading the page does not recount.
+verifications, SMART reports, or the day), so reloading the page does not
+recount.
 
 ### Scale
 

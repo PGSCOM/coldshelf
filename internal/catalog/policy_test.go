@@ -108,9 +108,15 @@ func TestVerifyCadence(t *testing.T) {
 		{catalog.DrivePolicy{PurchasedOn: "2010-01-01", VerifyEveryDays: ptr(400)}, 400, catalog.CadenceDrive},
 		{catalog.DrivePolicy{PurchasedOn: "2001/01/05"}, 180, catalog.CadenceBadDate}, // unreadable: treated as old
 	} {
-		days, source := catalog.VerifyCadence(test.policy, now)
+		days, source := catalog.VerifyCadence(test.policy, false, now)
 		if days != test.days || source != test.source {
 			t.Errorf("%#v: got %d %s, want %d %s", test.policy, days, source, test.days, test.source)
+		}
+	}
+	// SMART warnings shorten the cadence, even over a longer per-drive setting.
+	for policy, want := range map[*catalog.DrivePolicy]int{{}: 180, {VerifyEveryDays: ptr(400)}: 180, {VerifyEveryDays: ptr(30)}: 30} {
+		if days, _ := catalog.VerifyCadence(*policy, true, now); days != want {
+			t.Errorf("SMART warnings, %#v: %d days, want %d", *policy, days, want)
 		}
 	}
 }
@@ -198,5 +204,46 @@ func TestDueDrives(t *testing.T) {
 	}
 	if schedule, err := db.DriveSchedule(ctx, drives["Retired"].ID, now); err != nil || len(schedule.Reasons) != 0 || !schedule.Policy.Retired() {
 		t.Fatalf("retired schedule: %#v, %v", schedule, err)
+	}
+}
+
+func TestSmartWarningsShortenTheCadenceAndRetireIsAnEvent(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db := openCatalog(t, filepath.Join(t.TempDir(), "catalog.db"))
+	drive, err := db.CreateDrive(ctx, catalog.NewDrive{Name: "Worn"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := addFixture(t, db, drive.ID, "healthy.json"); err != nil {
+		t.Fatal(err)
+	}
+	if schedule, err := db.DriveSchedule(ctx, drive.ID, time.Now()); err != nil || schedule.CadenceSource != catalog.CadenceDefault {
+		t.Fatalf("healthy: %+v, %v", schedule, err)
+	}
+	if _, err := addFixture(t, db, drive.ID, "failing.json"); err != nil {
+		t.Fatal(err)
+	}
+	if schedule, err := db.DriveSchedule(ctx, drive.ID, time.Now()); err != nil || schedule.CadenceDays != 180 || schedule.CadenceSource != catalog.CadenceSmart {
+		t.Fatalf("failing SMART: %+v, %v", schedule, err)
+	}
+
+	for _, retired := range []bool{true, true, false} { // retiring twice records one event
+		if _, err := db.SetDrivePolicy(ctx, drive.ID, catalog.PolicyPatch{Retired: ptr(retired)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	events, err := db.DriveEvents(ctx, drive.ID, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var kinds []string
+	for _, event := range events {
+		if event.Kind != catalog.EventSmart {
+			kinds = append(kinds, event.Kind)
+		}
+	}
+	if !slices.Equal(kinds, []string{catalog.EventNote, catalog.EventRetired}) {
+		t.Fatalf("events: %v", kinds)
 	}
 }

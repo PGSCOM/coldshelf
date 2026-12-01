@@ -210,6 +210,8 @@ func cadenceNote(source string) string {
 		return "set for this drive"
 	case catalog.CadenceAged:
 		return fmt.Sprintf("bought more than %d years ago", catalog.AgedDriveYears)
+	case catalog.CadenceSmart:
+		return "the latest SMART report has warnings; see 'coldshelf smart'"
 	case catalog.CadenceBadDate:
 		return "purchase date unreadable, so treated as an old drive; fix it with --purchased"
 	default:

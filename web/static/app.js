@@ -268,7 +268,7 @@ function identitySummary(report) {
 // Policies, due drives and copies (read-only; edited with "coldshelf policy").
 const siteNames = { onsite: "On-site", offsite: "Off-site", remote: "Remote" };
 const mediaNames = { hdd: "HDD", ssd: "SSD", lto: "LTO tape", optical: "Optical disc", nas: "NAS", cloud: "Cloud", other: "Other media" };
-const cadenceNames = { drive: "set for this drive", aged: "drive over 5 years old", default: "default", invalid_purchase_date: "purchase date unreadable, treated as old" };
+const cadenceNames = { drive: "set for this drive", aged: "drive over 5 years old", default: "default", smart: "SMART warnings", invalid_purchase_date: "purchase date unreadable, treated as old" };
 
 function policySummary(schedule) {
   const policy = schedule.policy;

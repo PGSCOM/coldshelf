@@ -146,6 +146,7 @@ func (c *Catalog) SetDrivePolicy(ctx context.Context, driveID string, patch Poli
 		if patch.PurchasedOn != nil {
 			policy.PurchasedOn = *patch.PurchasedOn
 		}
+		wasRetired := policy.Retired()
 		switch {
 		case patch.Retired == nil:
 		case !*patch.Retired:
@@ -168,6 +169,12 @@ func (c *Catalog) SetDrivePolicy(ctx context.Context, driveID string, patch Poli
 			verify_every_days=excluded.verify_every_days, purchased_on=excluded.purchased_on, retired_at=excluded.retired_at`,
 			driveID, policy.Site, policy.MediaType, every, purchased, retired); err != nil {
 			return fmt.Errorf("store drive policy: %w", err)
+		}
+		switch {
+		case policy.Retired() && !wasRetired:
+			return insertDriveEvent(ctx, tx, driveID, EventRetired, "Retired: no longer counts as a copy", nil)
+		case wasRetired && !policy.Retired():
+			return insertDriveEvent(ctx, tx, driveID, EventNote, "Unretired: counts as a copy again", nil)
 		}
 		return nil
 	})
@@ -196,6 +203,7 @@ const ClockSkewTolerance = 24 * time.Hour
 const (
 	CadenceDrive   = "drive"   // set for this drive
 	CadenceAged    = "aged"    // bought more than AgedDriveYears ago
+	CadenceSmart   = "smart"   // the latest SMART report has warnings
 	CadenceDefault = "default" // global default
 	// CadenceBadDate: purchased_on is not a YYYY-MM-DD date (written outside
 	// the CLI); the drive is treated as old, the safe direction.
@@ -219,11 +227,14 @@ type DriveDue struct {
 }
 
 // VerifyCadence returns the verification interval of a policy at now and
-// where it comes from.
-// ponytail: 3C adds SMART warnings as a second reason for the aged cadence.
-func VerifyCadence(policy DrivePolicy, now time.Time) (int, string) {
-	if policy.VerifyEveryDays != nil {
+// where it comes from. SMART warnings shorten it to AgedVerifyEveryDays even
+// over a longer per-drive setting: a drive showing wear is checked sooner.
+func VerifyCadence(policy DrivePolicy, smartWarnings bool, now time.Time) (int, string) {
+	if policy.VerifyEveryDays != nil && (!smartWarnings || *policy.VerifyEveryDays <= AgedVerifyEveryDays) {
 		return *policy.VerifyEveryDays, CadenceDrive
+	}
+	if smartWarnings {
+		return AgedVerifyEveryDays, CadenceSmart
 	}
 	if policy.PurchasedOn == "" {
 		return DefaultVerifyEveryDays, CadenceDefault
@@ -272,7 +283,11 @@ func (c *Catalog) DriveSchedules(ctx context.Context, now time.Time, withinDays 
 	out := make([]DriveDue, 0, len(found))
 	for _, f := range found {
 		item := f.item
-		item.CadenceDays, item.CadenceSource = VerifyCadence(item.Policy, now)
+		warnings, err := c.LatestSmartWarnings(ctx, item.Drive.ID)
+		if err != nil {
+			return nil, err
+		}
+		item.CadenceDays, item.CadenceSource = VerifyCadence(item.Policy, len(warnings) > 0, now)
 		if f.latest.Valid {
 			run, err := c.GetVerifyRun(ctx, f.latest.Int64)
 			if err != nil {

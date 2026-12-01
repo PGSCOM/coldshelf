@@ -496,20 +496,21 @@ func (c *Catalog) copyLocations(ctx context.Context, cte string, args []any, ite
 }
 
 // RedundancyFingerprint changes whenever anything a redundancy report reads
-// changes: latest snapshots, policies, disk identities, verifications, and
-// the day (cadences are counted in days).
+// changes: latest snapshots, policies, disk identities, verifications, SMART
+// reports (they shorten cadences), and the day (cadences are counted in days).
 func (c *Catalog) RedundancyFingerprint(ctx context.Context, now time.Time) (string, error) {
-	var drives, policies, identities, runs, results sql.NullString
+	var drives, policies, identities, runs, results, reports sql.NullString
 	err := c.db.QueryRowContext(ctx, `SELECT
 		(SELECT group_concat(id || ':' || COALESCE(latest_snapshot_id, ''), ',') FROM drives),
 		(SELECT group_concat(drive_id || site || media_type || COALESCE(verify_every_days, '') || COALESCE(purchased_on, '') || COALESCE(retired_at, ''), ',') FROM drive_policies),
 		(SELECT COUNT(*) || ':' || COALESCE(MAX(last_seen), 0) FROM device_identities),
 		(SELECT COUNT(*) || ':' || COALESCE(MAX(id), 0) || ':' || COALESCE(MAX(updated_at), 0) FROM verify_runs),
-		(SELECT COUNT(*) FROM verify_results)`).Scan(&drives, &policies, &identities, &runs, &results)
+		(SELECT COUNT(*) FROM verify_results),
+		(SELECT COUNT(*) || ':' || COALESCE(MAX(id), 0) FROM smart_reports)`).Scan(&drives, &policies, &identities, &runs, &results, &reports)
 	if err != nil {
 		return "", fmt.Errorf("fingerprint catalog: %w", err)
 	}
-	return strings.Join([]string{now.Format(time.DateOnly), drives.String, policies.String, identities.String, runs.String, results.String}, "|"), nil
+	return strings.Join([]string{now.Format(time.DateOnly), drives.String, policies.String, identities.String, runs.String, results.String, reports.String}, "|"), nil
 }
 
 // DriveNames joins location drive names for display.
