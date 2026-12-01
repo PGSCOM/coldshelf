@@ -24,10 +24,11 @@ coldshelf project show "PhD thesis"
 coldshelf search survey --project "PhD thesis"
 ```
 
-- `PATH` is relative to the drive's scan root, with `/` or `\` separators.
-  `/` (or an empty path) is the whole drive. If the path is not in the drive's
-  latest snapshot, `add-root` still adds it (the drive may not be scanned yet)
-  and prints a warning, since it is often a typo.
+- `PATH` is relative to the drive's scan root, with `/` or `\` separators,
+  cleaned like a path (`./a`, `a//b`, `a/./b/` all become `a/b`); `..` is
+  refused. `/` (or an empty path) is the whole drive. Paths are
+  case-sensitive. If the path is not in the drive's latest snapshot,
+  `add-root` still adds it (the drive may not be scanned yet) and warns.
 - `--role` is informational: `master` (the working original, the default),
   `copy`, `export` or `reference`. Every role counts the same for copies.
 - `remove-root` and `delete` are dry runs unless you add `--yes`. They remove
@@ -44,13 +45,16 @@ once.
 | Section | Meaning |
 |---|---|
 | Roots | files, bytes, files without a full SHA-256, and damaged files under each root. A drive that was never scanned is shown as such. |
-| Copies | for each distinct content (SHA-256 and size) of the project, the number of **valid copies on distinct drives anywhere in the catalog**, not only in the project's roots. The distribution (0, 1, 2, 3+), the fewest copies, and the largest contents below the project's `min_copies`. |
+| Copies | for each distinct content (SHA-256 and size) of the project, the number of **valid copies on distinct physical disks anywhere in the catalog**, not only in the project's roots. The distribution (0, 1, 2, 3+), the fewest copies, and the largest contents below the project's `min_copies`. |
 | Integrity | the latest verification of each drive holding a root, whether it checked the current snapshot, and whether the drive is retired. |
 | Damaged files | project files that a verification found corrupt, modified, missing or unreadable, with the newest outcome. |
 
-The copy rules are the same as the redundancy report's:
+The copy rules are the redundancy report's own (`coldshelf redundancy`, see
+[POLICIES.md](POLICIES.md)); the project report reuses its query:
 
-- Two copies on one drive are one copy: they fail together.
+- Two copies on one physical disk are one copy: they fail together. Drives
+  that recorded the same disk identity (WWN or disk serial, such as two
+  partitions of one disk) count as one disk.
 - A copy on a retired drive (`drive_policies.retired_at`) does not count.
 - A copy that verification of the drive's current snapshot found not intact,
   in the latest complete run or any later run, does not count. A clean
@@ -59,8 +63,9 @@ The copy rules are the same as the redundancy report's:
   are reported as "without a full SHA-256": they cannot be verified and are
   never counted as safe.
 
-`show` exits with status 2 (problems found) when any content has fewer than
-`min_copies` valid copies, when a file is damaged, when nothing under the roots
+`show` exits with status 2 (problems found) when a root is on a drive never
+scanned or matches no file in the drive's latest snapshot, when any content has
+fewer than `min_copies` valid copies, when a file is damaged, when nothing under the roots
 has a full SHA-256, or when some files have none (accept those with
 `--allow-unhashed`). `--json` prints the same report as `GET /api/projects/{id}`.
 
@@ -78,6 +83,14 @@ edited with the CLI.
 
 ## Restoring a project
 
-`coldshelf restore --project NAME --drive DRIVE --path MOUNT --dest DIR`
-restores the project's roots on one drive with the verified restore engine.
-It is not available yet in this build: it lands once restore is merged.
+```console
+coldshelf restore --project "PhD thesis" --drive "Archive 01" --path /media/archive-01 --dest /srv/restored
+```
+
+restores the project's folders on that drive with the verified restore engine
+(never overwrites, verifies every copy against its SHA-256; see
+[RESTORE.md](RESTORE.md)). The folders are the run's selection, so
+`--resume` continues it; `--prefix` and `--files-from` are not accepted with
+`--project`. A drive holding none of the project's folders is refused. To
+restore files that are damaged or missing on that drive, run it again from
+another drive that holds the project.

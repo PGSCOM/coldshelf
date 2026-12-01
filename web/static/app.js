@@ -829,6 +829,8 @@ function projectVerdict(report) {
   if (!report.roots.length) return { alarm: false, text: "This project has no folders yet." };
   if (!copies.contents) return { alarm: true, text: "No file under these folders has a full SHA-256, so no copy can be proven yet." };
   const parts = [];
+  const empty = report.root_reports.filter((root) => !root.scanned || !root.total.files).length;
+  if (empty) parts.push(`${empty} folder${empty === 1 ? "" : "s"} not scanned or matching no file`);
   if (copies.under_min_copies.contents) parts.push(`${formatCount(copies.under_min_copies.contents)} of ${formatCount(copies.contents)} distinct files have fewer than ${report.min_copies} copies`);
   if (report.damaged) parts.push(`${formatCount(report.damaged)} damaged file${report.damaged === 1 ? "" : "s"}`);
   const alarm = parts.length > 0;

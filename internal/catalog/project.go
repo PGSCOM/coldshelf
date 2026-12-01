@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path"
 	"sort"
 	"strings"
 	"time"
@@ -205,14 +206,17 @@ func (c *Catalog) projectRoots(ctx context.Context, projectID string) (map[strin
 }
 
 // NormalizeRootPath turns a user-given folder into a catalog path: '/'
-// separators, no leading or trailing slash; "", "/" and "." are the whole
-// drive.
-func NormalizeRootPath(path string) string {
-	path = normalizeCatalogPath(path)
-	if path == "." {
-		return ""
+// separators, cleaned like path.Clean ("./a", "a//b", "a/./b", trailing
+// slashes), no leading slash; "", "/" and "." are the whole drive. A ".."
+// element is refused: catalog paths never leave the drive's scan root.
+func NormalizeRootPath(root string) (string, error) {
+	slashed := strings.ReplaceAll(strings.TrimSpace(root), `\`, "/")
+	for _, element := range strings.Split(slashed, "/") {
+		if element == ".." {
+			return "", fmt.Errorf("root path %q must not contain \"..\"", root)
+		}
 	}
-	return path
+	return strings.TrimPrefix(path.Clean("/"+slashed), "/"), nil
 }
 
 // AddProjectRoot adds a folder of a drive to a project. found reports whether
@@ -225,7 +229,10 @@ func (c *Catalog) AddProjectRoot(ctx context.Context, projectID, driveID, path, 
 	if !validRole(role) {
 		return false, fmt.Errorf("role %q is not one of %s", role, strings.Join(ProjectRoles, ", "))
 	}
-	path = NormalizeRootPath(path)
+	path, err = NormalizeRootPath(path)
+	if err != nil {
+		return false, err
+	}
 	_, err = c.db.ExecContext(ctx, `INSERT INTO project_roots(project_id, drive_id, path, role) VALUES(?,?,?,?)`,
 		projectID, driveID, path, role)
 	if err != nil {
@@ -263,14 +270,18 @@ func displayRoot(path string) string {
 }
 
 // RemoveProjectRoot removes one root. It touches no files.
-func (c *Catalog) RemoveProjectRoot(ctx context.Context, projectID, driveID, path string) error {
+func (c *Catalog) RemoveProjectRoot(ctx context.Context, projectID, driveID, root string) error {
+	root, err := NormalizeRootPath(root)
+	if err != nil {
+		return err
+	}
 	result, err := c.db.ExecContext(ctx, `DELETE FROM project_roots WHERE project_id=? AND drive_id=? AND path=?`,
-		projectID, driveID, NormalizeRootPath(path))
+		projectID, driveID, root)
 	if err != nil {
 		return fmt.Errorf("remove project root: %w", err)
 	}
 	if n, _ := result.RowsAffected(); n == 0 {
-		return fmt.Errorf("%q on that drive is not a root of the project", displayRoot(NormalizeRootPath(path)))
+		return fmt.Errorf("%q on that drive is not a root of the project", displayRoot(root))
 	}
 	_, err = c.db.ExecContext(ctx, `UPDATE projects SET updated_at=? WHERE id=?`, time.Now().Unix(), projectID)
 	return err
@@ -298,36 +309,24 @@ const underRoot = `(e.path >= r.path
 	AND e.path < CASE WHEN r.path = '' THEN x'' ELSE r.path || '0' END
 	AND (r.path = '' OR e.path = r.path OR substr(e.path, 1, length(r.path) + 1) = r.path || '/'))`
 
-// projectCTE names each drive's latest complete snapshot with its policy,
-// the damaged copies, and the project's roots (parameter 1: project ID).
-//
-// It uses the copy rules of the redundancy report: a copy counts when its
-// drive is not retired and verification against that snapshot did not find
-// the path corrupt, modified, missing or unreadable in the latest complete
-// run or any newer run.
-const projectCTE = `WITH latest AS (
-		SELECT d.id AS drive_id, d.latest_snapshot_id AS snapshot_id,
-			COALESCE(p.retired_at, 0) <> 0 AS retired
-		FROM drives d LEFT JOIN drive_policies p ON p.drive_id = d.id
-		WHERE d.latest_snapshot_id IS NOT NULL
-	), bad AS (
-		SELECT DISTINCT v.drive_id, rs.path FROM verify_runs v
-		JOIN latest l ON l.drive_id = v.drive_id AND l.snapshot_id = v.snapshot_id
-		JOIN verify_results rs ON rs.run_id = v.id
-		WHERE v.id >= COALESCE((SELECT MAX(c.id) FROM verify_runs c
-			WHERE c.drive_id = v.drive_id AND c.snapshot_id = v.snapshot_id AND c.status = 'complete'), 0)
-	), roots AS (
+// projectCTE extends the redundancy report's scope (latest snapshots with
+// their physical unit and retirement, and the copies verification found
+// damaged) with the project's roots and the files under them, so a project
+// counts copies exactly as `coldshelf redundancy` does: per physical disk,
+// never on a retired drive, never a damaged copy, sha256 only.
+func (c *Catalog) projectCTE(ctx context.Context, projectID string) (string, []any, error) {
+	units, _, err := c.physicalUnits(ctx, "")
+	if err != nil {
+		return "", nil, err
+	}
+	cte, args := redundancyScope{units: units}.cte()
+	return cte + `, roots AS (
 		SELECT drive_id, path FROM project_roots WHERE project_id = ?
 	), files AS (
 		SELECT DISTINCT l.drive_id, e.path, e.hash, e.size
 		FROM roots r JOIN latest l ON l.drive_id = r.drive_id
 		JOIN entries e ON e.snapshot_id = l.snapshot_id AND e.kind = 'file' AND ` + underRoot + `
-	)`
-
-// SizeTotals counts files and their bytes.
-type SizeTotals struct {
-	Files int64 `json:"files"`
-	Bytes int64 `json:"bytes"`
+	)`, append(args, projectID), nil
 }
 
 // ContentTotals counts distinct contents (sha256 + size), the project files
@@ -343,8 +342,8 @@ type ContentTotals struct {
 type RootReport struct {
 	ProjectRoot
 	Scanned  bool       `json:"scanned"`
-	Total    SizeTotals `json:"total"`
-	Unhashed SizeTotals `json:"unhashed"`
+	Total    FileTotals `json:"total"`
+	Unhashed FileTotals `json:"unhashed"`
 	Damaged  int64      `json:"damaged"`
 }
 
@@ -391,8 +390,8 @@ type ProjectProblem struct {
 type ProjectReport struct {
 	Project
 	RootReports []RootReport     `json:"root_reports"`
-	Total       SizeTotals       `json:"total"`
-	Unhashed    SizeTotals       `json:"unhashed"`
+	Total       FileTotals       `json:"total"`
+	Unhashed    FileTotals       `json:"unhashed"`
 	Damaged     int64            `json:"damaged"`
 	Copies      ProjectCopies    `json:"copies"`
 	Drives      []DriveIntegrity `json:"drives"`
@@ -421,23 +420,27 @@ func (c *Catalog) ProjectReport(ctx context.Context, idOrName string, limit int)
 	for _, root := range project.Roots {
 		names[root.Drive.ID] = root.Drive.Name
 	}
-	if err := c.projectRootReports(ctx, &report); err != nil {
+	cte, args, err := c.projectCTE(ctx, project.ID)
+	if err != nil {
 		return ProjectReport{}, err
 	}
-	if err := c.projectTotals(ctx, &report); err != nil {
+	if err := c.projectRootReports(ctx, cte, args, &report); err != nil {
 		return ProjectReport{}, err
 	}
-	if err := c.projectCopies(ctx, &report, names, limit); err != nil {
+	if err := c.projectTotals(ctx, cte, args, &report); err != nil {
 		return ProjectReport{}, err
 	}
-	if err := c.projectIntegrity(ctx, &report, names, limit); err != nil {
+	if err := c.projectCopies(ctx, cte, args, &report, names, limit); err != nil {
+		return ProjectReport{}, err
+	}
+	if err := c.projectIntegrity(ctx, cte, args, &report, names, limit); err != nil {
 		return ProjectReport{}, err
 	}
 	return report, nil
 }
 
-func (c *Catalog) projectRootReports(ctx context.Context, report *ProjectReport) error {
-	rows, err := c.db.QueryContext(ctx, projectCTE+`
+func (c *Catalog) projectRootReports(ctx context.Context, cte string, args []any, report *ProjectReport) error {
+	rows, err := c.db.QueryContext(ctx, cte+`
 		SELECT r.drive_id, r.path, COUNT(e.id), COALESCE(SUM(e.size), 0),
 			COALESCE(SUM(CASE WHEN substr(e.hash, 1, 7) <> 'sha256:' THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN substr(e.hash, 1, 7) <> 'sha256:' THEN e.size ELSE 0 END), 0),
@@ -445,7 +448,7 @@ func (c *Catalog) projectRootReports(ctx context.Context, report *ProjectReport)
 		FROM roots r JOIN latest l ON l.drive_id = r.drive_id
 		LEFT JOIN entries e ON e.snapshot_id = l.snapshot_id AND e.kind = 'file' AND `+underRoot+`
 		LEFT JOIN bad b ON b.drive_id = r.drive_id AND b.path = e.path
-		GROUP BY r.drive_id, r.path`, report.ID)
+		GROUP BY r.drive_id, r.path`, args...)
 	if err != nil {
 		return fmt.Errorf("measure project roots: %w", err)
 	}
@@ -473,13 +476,13 @@ func (c *Catalog) projectRootReports(ctx context.Context, report *ProjectReport)
 	return nil
 }
 
-func (c *Catalog) projectTotals(ctx context.Context, report *ProjectReport) error {
-	err := c.db.QueryRowContext(ctx, projectCTE+`
+func (c *Catalog) projectTotals(ctx context.Context, cte string, args []any, report *ProjectReport) error {
+	err := c.db.QueryRowContext(ctx, cte+`
 		SELECT COUNT(*), COALESCE(SUM(f.size), 0),
 			COALESCE(SUM(CASE WHEN substr(f.hash, 1, 7) <> 'sha256:' THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN substr(f.hash, 1, 7) <> 'sha256:' THEN f.size ELSE 0 END), 0),
 			COUNT(b.path)
-		FROM files f LEFT JOIN bad b ON b.drive_id = f.drive_id AND b.path = f.path`, report.ID).
+		FROM files f LEFT JOIN bad b ON b.drive_id = f.drive_id AND b.path = f.path`, args...).
 		Scan(&report.Total.Files, &report.Total.Bytes, &report.Unhashed.Files, &report.Unhashed.Bytes, &report.Damaged)
 	if err != nil {
 		return fmt.Errorf("measure project: %w", err)
@@ -488,22 +491,21 @@ func (c *Catalog) projectTotals(ctx context.Context, report *ProjectReport) erro
 }
 
 // projectCopies streams the project's distinct contents with their number of
-// valid copies on distinct drives anywhere in the catalog (two copies on one
-// drive count once), and keeps only the largest under-copied ones.
-func (c *Catalog) projectCopies(ctx context.Context, report *ProjectReport, names map[string]string, limit int) error {
+// valid copies on distinct physical disks anywhere in the catalog (two copies
+// on one disk count once), and keeps only the largest under-copied ones.
+func (c *Catalog) projectCopies(ctx context.Context, cte string, args []any, report *ProjectReport, names map[string]string, limit int) error {
 	// With exactly one min() aggregate, SQLite takes the bare drive_id
 	// column from the row holding MIN(path).
-	rows, err := c.db.QueryContext(ctx, projectCTE+`, contents AS (
+	rows, err := c.db.QueryContext(ctx, cte+`, contents AS (
 			SELECT hash, size, COUNT(*) AS n, MIN(path) AS path, drive_id
 			FROM files WHERE substr(hash, 1, 7) = 'sha256:' GROUP BY hash, size
 		)
 		SELECT k.hash, k.size, k.n, k.path, k.drive_id,
-			(SELECT COUNT(DISTINCT l.drive_id) FROM entries e
+			(SELECT COUNT(DISTINCT l.unit) FROM entries e
 			JOIN latest l ON l.snapshot_id = e.snapshot_id
 			LEFT JOIN bad b ON b.drive_id = l.drive_id AND b.path = e.path
-			WHERE e.hash = k.hash AND e.size = k.size AND e.hash <> '' AND e.kind = 'file'
-				AND NOT l.retired AND b.path IS NULL)
-		FROM contents k`, report.ID)
+			WHERE e.hash = k.hash AND e.size = k.size AND e.hash <> '' AND e.kind = 'file' AND `+counted+`)
+		FROM contents k`, args...)
 	if err != nil {
 		return fmt.Errorf("count project copies: %w", err)
 	}
@@ -560,7 +562,7 @@ func largestUnder(items []UnderCopiedContent, limit int) []UnderCopiedContent {
 // projectIntegrity reports the latest verification of each drive holding a
 // root, and the damaged files under the roots with the outcome of the newest
 // run that reported them.
-func (c *Catalog) projectIntegrity(ctx context.Context, report *ProjectReport, names map[string]string, limit int) error {
+func (c *Catalog) projectIntegrity(ctx context.Context, cte string, args []any, report *ProjectReport, names map[string]string, limit int) error {
 	seen := map[string]bool{}
 	for _, root := range report.Roots {
 		if seen[root.Drive.ID] {
@@ -588,13 +590,13 @@ func (c *Catalog) projectIntegrity(ctx context.Context, report *ProjectReport, n
 		report.Drives = append(report.Drives, item)
 	}
 
-	rows, err := c.db.QueryContext(ctx, projectCTE+`
+	rows, err := c.db.QueryContext(ctx, cte+`
 		SELECT f.drive_id, f.path, (SELECT rs.outcome FROM verify_runs v
 			JOIN verify_results rs ON rs.run_id = v.id AND rs.path = f.path
 			WHERE v.drive_id = f.drive_id AND v.snapshot_id = l.snapshot_id ORDER BY v.id DESC LIMIT 1)
 		FROM files f JOIN bad b ON b.drive_id = f.drive_id AND b.path = f.path
 		JOIN latest l ON l.drive_id = f.drive_id
-		ORDER BY f.drive_id, f.path LIMIT ?`, report.ID, limit)
+		ORDER BY f.drive_id, f.path LIMIT ?`, append(args, limit)...)
 	if err != nil {
 		return fmt.Errorf("list project problems: %w", err)
 	}

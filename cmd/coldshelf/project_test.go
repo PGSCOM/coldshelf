@@ -31,7 +31,7 @@ func TestParseProjectOptions(t *testing.T) {
 	}
 }
 
-func runCLI(t *testing.T, args ...string) (string, error) {
+func runProjectCLI(t *testing.T, args ...string) (string, error) {
 	t.Helper()
 	var out bytes.Buffer
 	err := run(args, &out, io.Discard)
@@ -51,60 +51,68 @@ func TestProjectCommandEndToEnd(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := runCLI(t, "scan", root, "--db", dbPath, "--name", "Alpha", "--hash", "full"); err != nil {
+	if _, err := runProjectCLI(t, "scan", root, "--db", dbPath, "--name", "Alpha", "--hash", "full"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := runCLI(t, "project", "create", "Thesis", "--db", dbPath, "--tag", "phd"); err != nil {
+	if _, err := runProjectCLI(t, "project", "create", "Thesis", "--db", dbPath, "--tag", "phd"); err != nil {
 		t.Fatal(err)
 	}
-	out, err := runCLI(t, "project", "add-root", "thesis", "Alpha", "/work/", "--db", dbPath)
+	out, err := runProjectCLI(t, "project", "add-root", "thesis", "Alpha", "/work/", "--db", dbPath)
 	if err != nil || !strings.Contains(out, "Alpha:/work to Thesis as master") || strings.Contains(out, "Warning") {
 		t.Fatalf("add-root: %q, %v", out, err)
 	}
-	if out, err := runCLI(t, "project", "add-root", "Thesis", "Alpha", "typo", "--role", "copy", "--db", dbPath); err != nil || !strings.Contains(out, "Warning") {
+	if out, err := runProjectCLI(t, "project", "add-root", "Thesis", "Alpha", "typo", "--role", "copy", "--db", dbPath); err != nil || !strings.Contains(out, "Warning") {
 		t.Fatalf("add-root of a missing path must warn: %q, %v", out, err)
 	}
 
+	if _, err := runProjectCLI(t, "project", "add-root", "Thesis", "Alpha", "work/../x", "--db", dbPath); err == nil || !strings.Contains(err.Error(), "..") {
+		t.Fatalf("a root with .. was accepted: %v", err)
+	}
+	// "typo" matches no file: a problem, whatever the copies say.
+	if _, err := runProjectCLI(t, "project", "show", "Thesis", "--db", dbPath); err == nil || !strings.Contains(err.Error(), "Alpha:/typo matches no file") {
+		t.Fatalf("an empty root did not fail show: %v", err)
+	}
+
 	// One drive only: every content is below the default 2 copies, exit 2.
-	out, err = runCLI(t, "project", "show", "Thesis", "--db", dbPath)
+	out, err = runProjectCLI(t, "project", "show", "Thesis", "--db", dbPath)
 	var problems problemsFoundError
 	if !errors.As(err, &problems) || !strings.Contains(err.Error(), "2 contents below 2 copies") || !strings.Contains(out, "2 files") {
 		t.Fatalf("show: %q, %v", out, err)
 	}
-	out, _ = runCLI(t, "project", "show", "Thesis", "--json", "--db", dbPath)
+	out, _ = runProjectCLI(t, "project", "show", "Thesis", "--json", "--db", dbPath)
 	var report catalog.ProjectReport
 	if err := json.Unmarshal([]byte(out), &report); err != nil || report.Total.Files != 2 || report.Copies.UnderMin.Contents != 2 {
 		t.Fatalf("show --json: %v %#v", err, report)
 	}
 
-	out, err = runCLI(t, "search", "notes", "--project", "Thesis", "--db", dbPath)
+	out, err = runProjectCLI(t, "search", "notes", "--project", "Thesis", "--db", dbPath)
 	if err != nil || !strings.Contains(out, "work/notes.txt") || strings.Contains(out, "work-old") {
 		t.Fatalf("search --project: %q, %v", out, err)
 	}
-	if _, err := runCLI(t, "search", "notes", "--project", "Thesis", "--drive", "x", "--db", dbPath); err == nil {
+	if _, err := runProjectCLI(t, "search", "notes", "--project", "Thesis", "--drive", "x", "--db", dbPath); err == nil {
 		t.Fatal("--drive with --project accepted")
 	}
-	if _, err := runCLI(t, "search", "notes", "--project", "Nope", "--db", dbPath); err == nil || !strings.Contains(err.Error(), "project not found") {
+	if _, err := runProjectCLI(t, "search", "notes", "--project", "Nope", "--db", dbPath); err == nil || !strings.Contains(err.Error(), "project not found") {
 		t.Fatalf("unknown project: %v", err)
 	}
 
 	// Removal is a dry run without --yes.
-	if out, err := runCLI(t, "project", "remove-root", "Thesis", "Alpha", "typo", "--db", dbPath); err != nil || !strings.Contains(out, "Would remove") {
+	if out, err := runProjectCLI(t, "project", "remove-root", "Thesis", "Alpha", "typo", "--db", dbPath); err != nil || !strings.Contains(out, "Would remove") {
 		t.Fatalf("remove-root dry run: %q, %v", out, err)
 	}
-	if out, _ := runCLI(t, "project", "list", "--db", dbPath); !strings.Contains(out, "2 roots on 1 drives") {
+	if out, _ := runProjectCLI(t, "project", "list", "--db", dbPath); !strings.Contains(out, "2 roots on 1 drives") {
 		t.Fatalf("dry run removed the root: %q", out)
 	}
-	if _, err := runCLI(t, "project", "remove-root", "Thesis", "Alpha", "typo", "--yes", "--db", dbPath); err != nil {
+	if _, err := runProjectCLI(t, "project", "remove-root", "Thesis", "Alpha", "typo", "--yes", "--db", dbPath); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := runCLI(t, "project", "delete", "Thesis", "--db", dbPath); err != nil || !strings.Contains(out, "Would delete") {
+	if out, err := runProjectCLI(t, "project", "delete", "Thesis", "--db", dbPath); err != nil || !strings.Contains(out, "Would delete") {
 		t.Fatalf("delete dry run: %q, %v", out, err)
 	}
-	if _, err := runCLI(t, "project", "delete", "Thesis", "--yes", "--db", dbPath); err != nil {
+	if _, err := runProjectCLI(t, "project", "delete", "Thesis", "--yes", "--db", dbPath); err != nil {
 		t.Fatal(err)
 	}
-	if out, _ := runCLI(t, "project", "list", "--db", dbPath); !strings.Contains(out, "No projects") {
+	if out, _ := runProjectCLI(t, "project", "list", "--db", dbPath); !strings.Contains(out, "No projects") {
 		t.Fatalf("after delete: %q", out)
 	}
 	// Catalog metadata only: the files are untouched.

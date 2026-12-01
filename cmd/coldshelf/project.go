@@ -129,7 +129,10 @@ func projectCommand(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("%w: %q", err, options.args[1])
 	}
-	root := catalog.NormalizeRootPath(options.args[2])
+	root, err := catalog.NormalizeRootPath(options.args[2])
+	if err != nil {
+		return err
+	}
 	where := drive.Name + ":/" + root
 	if options.action == "add-root" {
 		found, err := c.AddProjectRoot(ctx, project.ID, drive.ID, root, options.role)
@@ -190,6 +193,14 @@ func showProject(ctx context.Context, c *catalog.Catalog, project catalog.Projec
 		printProject(stdout, report)
 	}
 	var problems []string
+	for _, root := range report.RootReports {
+		where := root.Drive.Name + ":/" + root.Path
+		if !root.Scanned {
+			problems = append(problems, where+" is on a drive never scanned")
+		} else if root.Total.Files == 0 {
+			problems = append(problems, where+" matches no file in the latest snapshot")
+		}
+	}
 	if n := report.Copies.UnderMin.Contents; n > 0 {
 		problems = append(problems, fmt.Sprintf("%d contents below %d copies", n, report.MinCopies))
 	}
@@ -232,6 +243,10 @@ func printProject(w io.Writer, r catalog.ProjectReport) {
 		line := fmt.Sprintf("  %-9s %s:/%s", root.Role, root.Drive.Name, root.Path)
 		if !root.Scanned {
 			fmt.Fprintf(w, "%s\tdrive not scanned yet\n", line)
+			continue
+		}
+		if root.Total.Files == 0 {
+			fmt.Fprintf(w, "%s\tno files: not in the latest snapshot (typo? paths are case-sensitive)\n", line)
 			continue
 		}
 		fmt.Fprintf(w, "%s\t%d files, %s, %d unhashed, %d damaged\n", line, root.Total.Files, humanBytes(root.Total.Bytes), root.Unhashed.Files, root.Damaged)

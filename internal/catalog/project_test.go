@@ -3,21 +3,13 @@ package catalog_test
 import (
 	"context"
 	"errors"
-	"path"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/CAOShurong/coldshelf/internal/catalog"
+	"github.com/CAOShurong/coldshelf/internal/device"
 )
-
-func file(p, hash string, size int64) catalog.Entry {
-	parent := path.Dir(p)
-	if parent == "." {
-		parent = ""
-	}
-	return catalog.Entry{Path: p, ParentPath: parent, Name: path.Base(p), Kind: "file", Size: size, Hash: hash}
-}
 
 func newDrive(t *testing.T, db *catalog.Catalog, name string, entries ...catalog.Entry) catalog.Drive {
 	t.Helper()
@@ -322,4 +314,46 @@ func TestOpenMigratesPreservationVersionFiveCatalog(t *testing.T) {
 		t.Fatal("an unknown role was accepted by the schema")
 	}
 	assertCatalogIntegrity(t, path)
+}
+
+func TestProjectCopiesCountOnePerPhysicalDisk(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db := openCatalog(t, filepath.Join(t.TempDir(), "catalog.db"))
+	// Two partitions of one disk, cataloged as two drives: one copy, like
+	// `coldshelf redundancy` counts it.
+	a := newDrive(t, db, "Part 1", file("work/a.bin", "sha256:a", 5))
+	b := newDrive(t, db, "Part 2", file("backup/a.bin", "sha256:a", 5))
+	for _, drive := range []catalog.Drive{a, b} {
+		if err := db.RecordIdentities(ctx, drive.ID, []device.Identity{{Kind: device.WWN, Value: "0x5000"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	project, err := db.CreateProject(ctx, catalog.NewProject{Name: "One disk"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	addRoot(t, db, project, a, "work", "")
+	addRoot(t, db, project, b, "backup", "copy")
+	report, err := db.ProjectReport(ctx, project.ID, 0)
+	if err != nil || report.Copies.UnderMin.Contents != 1 || *report.Copies.LowestCopies != 1 {
+		t.Fatalf("two partitions of one disk counted as two copies: %#v, %v", report.Copies, err)
+	}
+}
+
+func TestNormalizeRootPath(t *testing.T) {
+	t.Parallel()
+	for in, want := range map[string]string{
+		"": "", "/": "", ".": "", "./": "", `\`: "", "./Photos": "Photos", "a//b": "a/b", "a/./b/": "a/b",
+		`a\b\`: "a/b", "/work/": "work", " a ": "a",
+	} {
+		if got, err := catalog.NormalizeRootPath(in); err != nil || got != want {
+			t.Errorf("%q: got %q, %v; want %q", in, got, err, want)
+		}
+	}
+	for _, in := range []string{"..", "../x", "a/../b", `a\..\b`, "a/.."} {
+		if got, err := catalog.NormalizeRootPath(in); err == nil {
+			t.Errorf("%q accepted as %q", in, got)
+		}
+	}
 }

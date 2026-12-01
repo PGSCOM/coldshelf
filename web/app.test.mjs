@@ -391,3 +391,13 @@ test("projectDetailHTML escapes paths and only tags known outcomes", () => {
   assert.match(html, /against an older snapshot/);
   assert.match(html, /Fewer than 2 copies/);
 });
+
+test("projectVerdict flags folders on unscanned drives or matching no file", () => {
+  const harness = createHarness();
+  const report = projectReport({ damaged: 0, unhashed: { files: 0, bytes: 0 } });
+  report.copies = { ...report.copies, under_min_copies: { contents: 0, files: 0, bytes: 0 } };
+  report.root_reports = [...report.root_reports, { drive: { id: "d", name: "D" }, path: "x", role: "copy", scanned: false, total: { files: 0, bytes: 0 }, unhashed: { files: 0, bytes: 0 }, damaged: 0 }];
+  const verdict = harness.context.projectVerdict(report);
+  assert.equal(verdict.alarm, true);
+  assert.equal(verdict.text, "1 folder not scanned or matching no file");
+});

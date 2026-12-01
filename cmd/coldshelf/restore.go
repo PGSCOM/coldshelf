@@ -19,11 +19,13 @@ import (
 	"github.com/CAOShurong/coldshelf/internal/server"
 )
 
-const restoreUsage = "usage: coldshelf restore DRIVE --path MOUNT --dest DIR [--prefix P]... [--files-from FILE] [--resume] [--allow-unhashed] [--max-rate RATE] [--force-identity] [--json]"
+const restoreUsage = "usage: coldshelf restore DRIVE --path MOUNT --dest DIR [--prefix P]... [--files-from FILE] [--resume] [--allow-unhashed] [--max-rate RATE] [--force-identity] [--json]\n" +
+	"       coldshelf restore --project NAME --drive DRIVE --path MOUNT --dest DIR [--resume] [--allow-unhashed] [--max-rate RATE] [--force-identity] [--json]"
 
 type restoreOptions struct {
 	dbPath        string
 	drive         string
+	project       string
 	mount         string
 	dest          string
 	prefixes      []string
@@ -44,6 +46,8 @@ func parseRestoreOptions(args []string, stderr io.Writer) (restoreOptions, error
 	mount := flags.String("path", "", "directory where the drive is mounted (mount it read-only)")
 	dest := flags.String("dest", "", "existing directory to restore into, on another drive; existing files are never replaced")
 	flags.Var(&prefixes, "prefix", "restore only this file or directory (relative to the drive root); repeatable")
+	project := flags.String("project", "", "restore the folders of this project that are on --drive")
+	driveFlag := flags.String("drive", "", "with --project, the drive to restore from")
 	filesFrom := flags.String("files-from", "", "restore the files and directories listed in FILE, one per line")
 	resume := flags.Bool("resume", false, "continue the drive's latest restore if it was interrupted")
 	allowUnhashed := flags.Bool("allow-unhashed", false, "also copy files without a full SHA-256, reported as unverified")
@@ -53,10 +57,16 @@ func parseRestoreOptions(args []string, stderr io.Writer) (restoreOptions, error
 	if err := flags.Parse(interspersed(args, "resume", "allow-unhashed", "force-identity", "json")); err != nil {
 		return restoreOptions{}, err
 	}
-	if flags.NArg() != 1 || strings.TrimSpace(*mount) == "" || strings.TrimSpace(*dest) == "" {
+	drive := *driveFlag
+	if *project == "" && flags.NArg() == 1 && drive == "" {
+		drive = flags.Arg(0)
+	} else if *project == "" || flags.NArg() != 0 || drive == "" || len(prefixes) > 0 || *filesFrom != "" {
+		return restoreOptions{}, errors.New(restoreUsage) // --project selects the folders: no --prefix or --files-from
+	}
+	if strings.TrimSpace(*mount) == "" || strings.TrimSpace(*dest) == "" {
 		return restoreOptions{}, errors.New(restoreUsage)
 	}
-	return restoreOptions{dbPath: *dbPath, drive: flags.Arg(0), mount: *mount, dest: *dest, prefixes: prefixes,
+	return restoreOptions{dbPath: *dbPath, drive: drive, project: *project, mount: *mount, dest: *dest, prefixes: prefixes,
 		filesFrom: *filesFrom, resume: *resume, allowUnhashed: *allowUnhashed, forceIdentity: *forceIdentity,
 		maxRate: *maxRate, json: *jsonOutput}, nil
 }
@@ -115,6 +125,11 @@ func restoreCommand(args []string, stdout, stderr io.Writer) error {
 	drive, err := c.ResolveDrive(ctx, options.drive)
 	if err != nil {
 		return err
+	}
+	if options.project != "" && !options.resume { // a resumed run keeps its own selection
+		if prefixes, err = projectPrefixes(ctx, c, options.project, drive); err != nil {
+			return err
+		}
 	}
 	if found, count := restore.LeftoverTemps(options.dest, 3); count > 0 {
 		fmt.Fprintf(stderr, "Warning: %d temporary file(s) left by an interrupted restore under %s (never at a final name; safe to delete): %s\n",
@@ -225,4 +240,27 @@ func printRestoreSummary(w io.Writer, drive catalog.Drive, run catalog.RestoreRu
 	if run.Status == "complete" && run.FilesCorrupt+run.FilesMissing+run.FilesUnreadable > 0 {
 		fmt.Fprintln(w, "  Mount a drive that holds a copy and restore the listed paths from it into the same destination with --prefix.")
 	}
+}
+
+// projectPrefixes returns the project's roots on drive as restore prefixes;
+// nil (everything) when one root is the whole drive.
+func projectPrefixes(ctx context.Context, c *catalog.Catalog, name string, drive catalog.Drive) ([]string, error) {
+	project, err := c.ResolveProject(ctx, name)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %q", err, name)
+	}
+	var prefixes []string
+	for _, root := range project.Roots {
+		if root.Drive.ID != drive.ID {
+			continue
+		}
+		if root.Path == "" {
+			return nil, nil
+		}
+		prefixes = append(prefixes, root.Path)
+	}
+	if len(prefixes) == 0 {
+		return nil, fmt.Errorf("project %s has no folder on drive %s", project.Name, drive.Name)
+	}
+	return prefixes, nil
 }
