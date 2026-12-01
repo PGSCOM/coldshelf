@@ -7,6 +7,7 @@
 package restore
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -23,6 +24,7 @@ import (
 	"github.com/CAOShurong/coldshelf/internal/catalog"
 	"github.com/CAOShurong/coldshelf/internal/device"
 	"github.com/CAOShurong/coldshelf/internal/scanner"
+	"github.com/CAOShurong/coldshelf/internal/tapeorder"
 	"github.com/CAOShurong/coldshelf/internal/throttle"
 	"github.com/CAOShurong/coldshelf/internal/verify"
 )
@@ -63,7 +65,11 @@ type Options struct {
 	AllowUnhashed bool
 	// Resume continues the drive's latest run with its own snapshot,
 	// selection and destination (Dest must name the same directory).
-	Resume        bool
+	Resume bool
+	// Order is the read order of a new run: "path" (default) or "tape"
+	// (LTFS position, see package tapeorder). A resume reads in the run's
+	// own order; a different Order is refused.
+	Order         string
 	ForceIdentity bool
 	// Identify reads the mount's physical identity; nil means device.Identify.
 	Identify func(mount string) ([]device.Identity, error)
@@ -185,6 +191,9 @@ func start(ctx context.Context, c *catalog.Catalog, driveID string, options Opti
 		if run, err = c.ResumableRestoreRun(ctx, drive.ID); err != nil {
 			return nil, refused("%v", err)
 		}
+		if options.Order != "" && options.Order != run.ReadOrder {
+			return nil, refused("run %d reads in %s order; resume it without --order or with --order %s", run.ID, run.ReadOrder, run.ReadOrder)
+		}
 	} else {
 		if drive.LatestSnapshotID == nil {
 			return nil, refused("drive %s has no complete snapshot; scan it with --hash full first", drive.Name)
@@ -193,13 +202,17 @@ func start(ctx context.Context, c *catalog.Catalog, driveID string, options Opti
 		if err != nil {
 			return nil, err
 		}
-		run = catalog.RestoreRun{DriveID: drive.ID, SnapshotID: *drive.LatestSnapshotID, Selection: prefixes, AllowUnhashed: options.AllowUnhashed}
+		run = catalog.RestoreRun{DriveID: drive.ID, SnapshotID: *drive.LatestSnapshotID, Selection: prefixes, AllowUnhashed: options.AllowUnhashed,
+			ReadOrder: cmp.Or(options.Order, tapeorder.Path)}
 		if missing, err := c.MissingPaths(ctx, run.SnapshotID, prefixes); err != nil {
 			return nil, err
 		} else if len(missing) > 0 {
 			return nil, refused("%d path(s) are not in snapshot %d of drive %s: %s", len(missing), run.SnapshotID, drive.Name,
 				strings.Join(missing[:min(len(missing), 5)], ", "))
 		}
+	}
+	if err := tapeorder.Check(run.ReadOrder); err != nil {
+		return nil, refused("%v", err)
 	}
 	r.selection = make(map[string]bool, len(run.Selection))
 	for _, prefix := range run.Selection {
@@ -399,11 +412,13 @@ func within(child, parent string) bool {
 func (r *restorer) loop(ctx context.Context) (catalog.RestoreRun, error) {
 	// Totals only feed progress reports; a failed count leaves them at zero.
 	r.progress.TotalFiles, r.progress.TotalBytes, _ = r.catalog.RestoreTotals(context.Background(), r.run.SnapshotID, r.run.Selection)
-	after := r.run.LastPath
+	// ponytail: pages through every file of the snapshot and filters the
+	// selection here; per-prefix range queries if huge drives make it slow.
+	next := tapeorder.Pager(r.run.ReadOrder, r.mount, r.run.LastPath, r.selected, func(after string, limit int) ([]catalog.Entry, error) {
+		return r.catalog.RestoreEntries(context.Background(), r.run.SnapshotID, after, limit)
+	})
 	for {
-		// ponytail: pages through every file of the snapshot and filters the
-		// selection here; per-prefix range queries if huge drives make it slow.
-		page, err := r.catalog.RestoreEntries(context.Background(), r.run.SnapshotID, after, 256)
+		page, err := next()
 		if err != nil {
 			return r.run, r.saveError(err)
 		}
@@ -448,7 +463,6 @@ func (r *restorer) loop(ctx context.Context) (catalog.RestoreRun, error) {
 				}
 			}
 		}
-		after = page[len(page)-1].Path
 	}
 }
 

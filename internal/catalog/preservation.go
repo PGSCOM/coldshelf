@@ -18,7 +18,7 @@ import (
 // catalog that observed it. The same holds for SMART reports and drive events.
 const (
 	preservationVersionKey    = "preservation_schema_version"
-	preservationSchemaVersion = 6
+	preservationSchemaVersion = 10
 )
 
 var preservationSchemaStatements = []string{
@@ -173,6 +173,18 @@ var preservationSchemaStatements = []string{
 			path TEXT NOT NULL,
 			role TEXT NOT NULL DEFAULT 'master' CHECK (role IN ('master','copy','export','reference')),
 			PRIMARY KEY (project_id, drive_id, path)
+		)`,
+	// Version 10: the read order of verify and restore runs that do not read
+	// in BINARY path order. Only such runs get a row; 'tape' reads files by
+	// their LTFS (partition, start block, path) and resumes after last_path's
+	// position in that order. See docs/TAPE.md.
+	`CREATE TABLE IF NOT EXISTS verify_run_orders (
+			run_id INTEGER PRIMARY KEY REFERENCES verify_runs(id) ON DELETE CASCADE,
+			read_order TEXT NOT NULL CHECK (read_order IN ('tape'))
+		)`,
+	`CREATE TABLE IF NOT EXISTS restore_run_orders (
+			run_id INTEGER PRIMARY KEY REFERENCES restore_runs(id) ON DELETE CASCADE,
+			read_order TEXT NOT NULL CHECK (read_order IN ('tape'))
 		)`,
 }
 

@@ -66,6 +66,9 @@ type RestoreRun struct {
 	AllowUnhashed bool     `json:"allow_unhashed"`
 	Status        string   `json:"status"`
 	LastPath      string   `json:"last_path"`
+	// ReadOrder is "path" (BINARY path order) or "tape" (LTFS position);
+	// empty means path when starting a run.
+	ReadOrder string `json:"read_order"`
 	RestoreCounts
 	StartedAt   time.Time `json:"started_at"`
 	UpdatedAt   time.Time `json:"updated_at"`
@@ -109,7 +112,8 @@ var ErrRestoreBusy = errors.New("another restore is running")
 
 const restoreRunSelect = `SELECT id, drive_id, snapshot_id, mount_path, dest_path, selection, allow_unhashed, status, last_path,
 	files_restored, files_present, files_unverified, files_conflict, files_corrupt, files_missing, files_unreadable,
-	files_skipped, files_unhashed, files_unwritable, bytes_written, started_at, updated_at, COALESCE(completed_at, 0), failure FROM restore_runs`
+	files_skipped, files_unhashed, files_unwritable, bytes_written, started_at, updated_at, COALESCE(completed_at, 0), failure,
+	COALESCE((SELECT read_order FROM restore_run_orders o WHERE o.run_id=restore_runs.id), 'path') FROM restore_runs`
 
 func scanRestoreRun(row rowScanner) (RestoreRun, error) {
 	var run RestoreRun
@@ -118,7 +122,7 @@ func scanRestoreRun(row rowScanner) (RestoreRun, error) {
 	if err := row.Scan(&run.ID, &run.DriveID, &run.SnapshotID, &run.MountPath, &run.DestPath, &selection, &run.AllowUnhashed,
 		&run.Status, &run.LastPath, &run.FilesRestored, &run.FilesPresent, &run.FilesUnverified, &run.FilesConflict,
 		&run.FilesCorrupt, &run.FilesMissing, &run.FilesUnreadable, &run.FilesSkipped, &run.FilesUnhashed, &run.FilesUnwritable, &run.BytesWritten,
-		&started, &updated, &completed, &run.Failure); err != nil {
+		&started, &updated, &completed, &run.Failure, &run.ReadOrder); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return RestoreRun{}, errRestoreRunNotFound
 		}
@@ -161,8 +165,10 @@ func (c *Catalog) StartRestoreRun(ctx context.Context, run RestoreRun) (RestoreR
 		if err != nil {
 			return fmt.Errorf("create restore: %w", err)
 		}
-		id, err = inserted.LastInsertId()
-		return err
+		if id, err = inserted.LastInsertId(); err != nil {
+			return err
+		}
+		return saveReadOrder(ctx, tx, "restore_run_orders", id, run.ReadOrder)
 	})
 	if err != nil {
 		return RestoreRun{}, busyError(err)
@@ -520,4 +526,15 @@ func nonNil(values []string) []string {
 		return []string{}
 	}
 	return values
+}
+
+// saveReadOrder records a run's read order; path order (or "") needs no row.
+func saveReadOrder(ctx context.Context, tx *sql.Tx, table string, runID int64, order string) error {
+	if order == "" || order == "path" {
+		return nil
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO `+table+`(run_id, read_order) VALUES(?, ?)`, runID, order); err != nil {
+		return fmt.Errorf("record read order: %w", err)
+	}
+	return nil
 }

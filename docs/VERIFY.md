@@ -66,6 +66,10 @@ run and its results instead of the summary.
 1024; the minimum is `1Ki`). It leaves bandwidth for other work on the same
 disk or USB bus. `coldshelf scan --max-rate` limits hashing the same way.
 
+`--order tape` reads files in the order they sit on an LTFS tape instead of
+path order, so an LTO drive streams instead of seeking; see
+[TAPE.md](TAPE.md).
+
 ### From the web UI
 
 The drive view of `coldshelf serve` has a **Mounted at** field and a

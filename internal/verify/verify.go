@@ -4,6 +4,7 @@
 package verify
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -17,6 +18,7 @@ import (
 	"github.com/CAOShurong/coldshelf/internal/catalog"
 	"github.com/CAOShurong/coldshelf/internal/device"
 	"github.com/CAOShurong/coldshelf/internal/scanner"
+	"github.com/CAOShurong/coldshelf/internal/tapeorder"
 	"github.com/CAOShurong/coldshelf/internal/throttle"
 )
 
@@ -63,6 +65,10 @@ type Progress struct {
 type Options struct {
 	Mount  string
 	Resume bool
+	// Order is the read order of a new run: "path" (default, BINARY path
+	// order) or "tape" (LTFS position, see package tapeorder). A resume
+	// reads in the run's own order; a different Order is refused.
+	Order string
 	// Progress is committed every BatchFiles files or BatchEvery, whichever
 	// comes first; zero means 256 files and 2 seconds.
 	BatchFiles int
@@ -188,15 +194,23 @@ func Start(ctx context.Context, c *catalog.Catalog, driveID string, options Opti
 	}()
 
 	var run catalog.VerifyRun
+	order := cmp.Or(options.Order, tapeorder.Path)
 	if options.Resume {
 		if run, err = c.ResumableVerifyRun(ctx, drive.ID); err != nil {
 			return nil, fmt.Errorf("%w: %w", ErrRefused, err)
 		}
+		if options.Order != "" && options.Order != run.ReadOrder {
+			return nil, fmt.Errorf("%w: run %d reads in %s order; resume it without --order or with --order %s", ErrRefused, run.ID, run.ReadOrder, run.ReadOrder)
+		}
+		order = run.ReadOrder
 	} else {
 		if drive.LatestSnapshotID == nil {
 			return nil, fmt.Errorf("%w: drive %s has no complete snapshot; scan it with --hash full first", ErrRefused, drive.Name)
 		}
 		run.SnapshotID = *drive.LatestSnapshotID
+	}
+	if err := tapeorder.Check(order); err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrRefused, err)
 	}
 	if hashed, err := c.HasFullHashes(ctx, run.SnapshotID); err != nil {
 		return nil, err
@@ -215,7 +229,7 @@ func Start(ctx context.Context, c *catalog.Catalog, driveID string, options Opti
 		if run, err = c.GetVerifyRun(ctx, run.ID); err != nil {
 			return nil, err
 		}
-	} else if run, err = c.StartVerifyRun(ctx, drive.ID, run.SnapshotID, mount); err != nil {
+	} else if run, err = c.StartVerifyRunInOrder(ctx, drive.ID, run.SnapshotID, mount, order); err != nil {
 		return nil, err
 	}
 	if options.HeartbeatEvery <= 0 {
@@ -314,13 +328,15 @@ func LooksLikeDrive(ctx context.Context, c *catalog.Catalog, root *os.Root, snap
 }
 
 func (v *verifier) loop(ctx context.Context) (catalog.VerifyRun, error) {
-	after := v.run.LastPath
+	next := tapeorder.Pager(v.run.ReadOrder, v.mount, v.run.LastPath, nil, func(after string, limit int) ([]catalog.Entry, error) {
+		return v.catalog.VerifyFiles(context.Background(), v.run.SnapshotID, after, limit)
+	})
 	// Totals only feed progress reports; a failed count leaves them at zero.
 	v.progress.TotalFiles, v.progress.TotalBytes, _ = v.catalog.VerifyTotals(context.Background(), v.run.SnapshotID)
 	for {
 		// The catalog read uses its own context: a cancellation is handled
 		// per file so that finished files are still committed.
-		page, err := v.catalog.VerifyFiles(context.Background(), v.run.SnapshotID, after, 256)
+		page, err := next()
 		if err != nil {
 			return v.run, v.saveError(err)
 		}
@@ -357,7 +373,6 @@ func (v *verifier) loop(ctx context.Context) (catalog.VerifyRun, error) {
 				}
 			}
 		}
-		after = page[len(page)-1].Path
 	}
 }
 

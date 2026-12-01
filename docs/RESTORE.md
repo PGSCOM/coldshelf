@@ -117,6 +117,8 @@ A resume continues the drive's latest run with that run's own snapshot,
 selection and `--allow-unhashed` setting (passing `--prefix`, `--files-from`
 or `--allow-unhashed` with `--resume` is refused). Files published just
 before an interruption are found again on resume and counted as *present*.
+A run started with `--order tape` (LTFS tapes, see [TAPE.md](TAPE.md))
+resumes in tape order.
 
 Only one restore at a time may read a given drive or write a given
 destination, and a restore and a verification of the same drive never run
