@@ -164,3 +164,81 @@ test("identitySummary shows the strongest identities and names conflicts", () =>
   });
   assert.equal(partitions, "wwn 0x5000");
 });
+
+test("verifyProgressView adds resumed counts and measures bytes", () => {
+  const harness = createHarness();
+  const view = harness.context.verifyProgressView({
+    status: "verifying",
+    verify: { path: "docs/a.txt", files: 2, bytes: 250, prior_files: 3, prior_bytes: 250, total_files: 10, total_bytes: 1000 },
+  });
+  assert.equal(view.label, "Checking docs/a.txt");
+  assert.equal(view.count, "5 of 10 files · 500 B of 1.00 KB");
+  assert.equal(view.percent, 50);
+});
+
+test("verifyProgressView is indeterminate until totals are known and caps at 100", () => {
+  const harness = createHarness();
+  const starting = harness.context.verifyProgressView({ status: "queued", verify: { prior_files: 4, prior_bytes: 10 } });
+  assert.equal(starting.percent, null);
+  assert.equal(starting.label, "Starting…");
+  assert.equal(starting.count, "4 files · 10 B");
+  // Files that grew are read past the catalog total; a reference without
+  // hashed bytes falls back to the file count.
+  assert.equal(harness.context.verifyProgressView({ status: "verifying", verify: { bytes: 2000, total_files: 1, total_bytes: 1000 } }).percent, 100);
+  assert.equal(harness.context.verifyProgressView({ status: "verifying", verify: { files: 1, total_files: 4, total_bytes: 0 } }).percent, 25);
+  const stopping = harness.context.verifyProgressView({ status: "verifying", cancel_requested: true, verify: { path: "x" } });
+  assert.equal(stopping.label, "Stopping after the current read…");
+});
+
+test("activeVerifyJob finds only a running verify of the drive", () => {
+  const harness = createHarness();
+  const jobs = [
+    { id: "a", kind: "verify", drive_id: "drv_1", status: "interrupted" },
+    { id: "b", kind: "scan", drive_id: "drv_1", status: "scanning" },
+    { id: "c", kind: "verify", drive_id: "drv_2", status: "verifying" },
+    { id: "d", kind: "verify", drive_id: "drv_1", status: "verifying" },
+  ];
+  assert.equal(harness.context.activeVerifyJob(jobs, "drv_1").id, "d");
+  assert.equal(harness.context.activeVerifyJob(jobs.slice(0, 3), "drv_1"), null);
+});
+
+test("verifyFormMode never offers Resume on a run a live process owns", () => {
+  const harness = createHarness();
+  const now = Date.parse("2026-12-01T10:00:00Z");
+  const run = (status, updated) => ({ status, updated_at: new Date(now + updated * 1000).toISOString() });
+  assert.equal(harness.context.verifyFormMode(undefined, now), "new");
+  assert.equal(harness.context.verifyFormMode(run("complete", -10), now), "new");
+  assert.equal(harness.context.verifyFormMode(run("interrupted", -10), now), "resume");
+  assert.equal(harness.context.verifyFormMode(run("running", -10), now), "busy");
+  assert.equal(harness.context.verifyFormMode(run("running", 120), now), "busy");
+  assert.equal(harness.context.verifyFormMode(run("running", -301), now), "resume");
+  assert.equal(harness.context.verifyFormMode(run("running", 86400), now), "resume");
+});
+
+test("activeScanJob finds a scan still running after a reload", () => {
+  const harness = createHarness();
+  assert.equal(harness.context.activeScanJob([{ id: "s1", kind: "scan", status: "failed" }, { id: "v", kind: "verify", status: "verifying" }]), null);
+  assert.equal(harness.context.activeScanJob([{ id: "s1", kind: "scan", status: "failed" }, { id: "s2", kind: "scan", status: "scanning" }]).id, "s2");
+});
+
+test("verifyJobMessage follows the job state", () => {
+  const harness = createHarness();
+  assert.equal(harness.context.verifyJobMessage({ status: "complete" }), "Verification complete.");
+  assert.match(harness.context.verifyJobMessage({ status: "interrupted", cancel_requested: true }), /^Verification stopped\./);
+  assert.match(harness.context.verifyJobMessage({ status: "interrupted", cancel_requested: true, error: "database is locked; run 3 keeps its last committed state but could not be released" }), /^Verification interrupted: database is locked/);
+  assert.equal(harness.context.verifyJobMessage({ status: "interrupted", error: "drive root unavailable" }), "Verification interrupted: drive root unavailable");
+});
+
+test("api keeps the error payload so only identity refusals offer the override", async () => {
+  const harness = createHarness();
+  const refuse = (payload) => {
+    harness.context.fetch = async () => ({ ok: false, status: 400, statusText: "Bad Request", json: async () => payload });
+    return harness.context.api("/api/drives/drv_1/verifications").then(() => assert.fail("expected a refusal"), (error) => error);
+  };
+  const identity = await refuse({ error: "drive identity check failed: /mnt/b is not drive \"A\"", identity_refused: true });
+  assert.equal(identity.message, "drive identity check failed: /mnt/b is not drive \"A\"");
+  assert.equal(harness.context.isIdentityRefusal(identity), true);
+  const other = await refuse({ error: "verification refused: nothing to resume" });
+  assert.equal(harness.context.isIdentityRefusal(other), false);
+  assert.equal(harness.context.isIdentityRefusal(new Error("network down")), false);
+});
