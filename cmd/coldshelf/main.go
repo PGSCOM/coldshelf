@@ -80,6 +80,12 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return smartCommand(args[1:], stdout, stderr)
 	case "events":
 		return eventsCommand(args[1:], stdout, stderr)
+	case "policy":
+		return policyCommand(args[1:], stdout, stderr)
+	case "due":
+		return dueCommand(args[1:], stdout, stderr)
+	case "redundancy":
+		return redundancyCommand(args[1:], stdout, stderr)
 	case "label":
 		return labelCommand(args[1:], stdout, stderr)
 	case "export":
@@ -142,6 +148,9 @@ Usage:
   coldshelf smart DRIVE (--device /dev/sdX [--type sat|auto] | --from-json FILE|-) [--force-identity] [--json]
   coldshelf smart DRIVE --history [--limit N] [--json]
   coldshelf events DRIVE [--limit N] [--json]
+  coldshelf policy DRIVE [--site S] [--media M] [--verify-every-days N|default] [--purchased YYYY-MM-DD] [--retire --yes | --unretire] [--json]
+  coldshelf due [--within DAYS] [--json]
+  coldshelf redundancy [--min-copies N] [--limit N] [--allow-unhashed] [--json]
   coldshelf label DRIVE [--out label.svg]
   coldshelf export [--format json|csv] [--out FILE]
   coldshelf manifest DRIVE [--snapshot ID] [--out FILE] [--allow-unhashed]

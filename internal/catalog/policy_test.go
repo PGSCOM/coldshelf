@@ -20,6 +20,7 @@ func finishRun(t *testing.T, db *catalog.Catalog, driveID string, snapshotID int
 	if err != nil {
 		t.Fatal(err)
 	}
+	since := run.UpdatedAt
 	run.Status, run.UpdatedAt = status, at
 	if status == "complete" {
 		run.CompletedAt = at
@@ -32,7 +33,7 @@ func finishRun(t *testing.T, db *catalog.Catalog, driveID string, snapshotID int
 			run.FilesMissing++
 		}
 	}
-	if err := db.SaveVerifyProgress(context.Background(), run, problems); err != nil {
+	if err := db.SaveVerifyProgress(context.Background(), since, run, problems); err != nil {
 		t.Fatal(err)
 	}
 	return run
