@@ -325,6 +325,7 @@ test("copiesRows flags single copies and names the biggest single points of fail
   assert.equal(rows[5].driveId, "drv_b");
   const withLost = copiesRows({ ...report, no_valid_copy: totals(1, 0, 500) });
   assert.equal(withLost[1].label, "No valid copy");
+  assert.match(withLost[1].value, /^1 file · /);
   assert.equal(copiesRows({ ...report, hashed: totals(0, 0, 0), unknown: totals(0, 0, 0) }).length, 0);
 });
 
