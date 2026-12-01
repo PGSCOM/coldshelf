@@ -55,6 +55,8 @@ func New(c *catalog.Catalog, version string) (*Server, error) {
 	mux.HandleFunc("GET /api/drives/{id}/policy", s.drivePolicy)
 	mux.HandleFunc("GET /api/due", s.due)
 	mux.HandleFunc("GET /api/redundancy", s.redundancy)
+	mux.HandleFunc("GET /api/drives/{id}/restores", s.restores)
+	mux.HandleFunc("GET /api/restores/{id}/items", s.restoreItems)
 	mux.HandleFunc("GET /api/drives/{id}/diff", s.diff)
 	mux.HandleFunc("GET /api/drives/{id}/label.svg", s.driveLabel)
 	mux.HandleFunc("GET /api/search", s.search)

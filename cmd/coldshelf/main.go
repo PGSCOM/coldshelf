@@ -66,6 +66,8 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return scanCommand(args[1:], stdout, stderr)
 	case "verify":
 		return verifyCommand(args[1:], stdout, stderr)
+	case "restore":
+		return restoreCommand(args[1:], stdout, stderr)
 	case "search":
 		return searchCommand(args[1:], stdout, stderr)
 	case "drives":
@@ -140,6 +142,7 @@ Usage:
   coldshelf serve [--db PATH] [--listen 127.0.0.1:4877] [--open]
   coldshelf scan PATH [--name NAME] [--drive ID] [--hash none|quick|full] [--max-rate RATE] [--force-identity]
   coldshelf verify DRIVE --path MOUNT [--resume] [--max-rate RATE] [--allow-unhashed] [--force-identity] [--json]
+  coldshelf restore DRIVE --path MOUNT --dest DIR [--prefix P]... [--files-from FILE] [--resume] [--allow-unhashed] [--max-rate RATE] [--force-identity] [--json]
   coldshelf search QUERY [--drive ID] [--json]
   coldshelf drives [--json]
   coldshelf diff DRIVE --from SNAPSHOT --to SNAPSHOT [--json]
@@ -165,7 +168,8 @@ Run "coldshelf COMMAND --help" for command-specific options.
 verify exits 0 when every file was verified intact, 2 when it completed but
 found corrupt, modified, missing or unreadable files, or files without a full
 hash (unless --allow-unhashed), and 1 when it was interrupted or refused.
-See docs/VERIFY.md.`)
+See docs/VERIFY.md. restore uses the same exit statuses; it never replaces or
+changes an existing file. See docs/RESTORE.md.`)
 }
 
 type serveOptions struct {

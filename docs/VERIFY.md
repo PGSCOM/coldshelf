@@ -7,7 +7,8 @@ bit rot, accidental edits and lost files while you still have other copies.
 ## What it proves, and what it does not
 
 - It **detects; it never repairs.** Restoring a damaged file means copying a
-  good copy from another drive by hand.
+  good copy from another drive, which `coldshelf restore` does with the same
+  checks (see [RESTORE.md](RESTORE.md)).
 - It **never writes to the drive.** Files are opened read-only and nothing is
   renamed, touched or deleted. On Linux, files you own are read with
   `O_NOATIME`, so even access times stay unchanged. The reference hashes in
