@@ -1,0 +1,48 @@
+# Runs when udev sees a USB partition (see 99-coldshelf.rules); %I is its
+# kernel name, such as sdb1. Install in /etc/systemd/system/.
+[Unit]
+Description=ColdShelf check of /dev/%I
+BindsTo=dev-%i.device
+After=dev-%i.device
+
+[Service]
+Type=oneshot
+# The only privileged steps ('+'): mount read-only before, unmount after.
+# Adjust the options for NTFS/exFAT (uid=coldshelf) so the files are readable.
+ExecStartPre=+/usr/bin/mkdir -p /media/coldshelf/%I
+ExecStartPre=+/usr/bin/systemd-mount --collect -o ro,noatime,nosuid,nodev,noexec /dev/%I /media/coldshelf/%I
+ExecStart=/usr/local/bin/coldshelf auto --device /dev/%I --db /var/lib/coldshelf/catalog.db \
+  --verify-due --max-rate 80M --hooks-dir /etc/coldshelf/hooks.d
+ExecStopPost=+/usr/bin/systemd-umount /media/coldshelf/%I
+# Exit 2 means "finished, found problems": the hooks already reported them.
+SuccessExitStatus=2
+TimeoutStartSec=infinity
+Nice=10
+IOSchedulingClass=idle
+
+User=coldshelf
+Group=coldshelf
+StateDirectory=coldshelf
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+DevicePolicy=closed
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+UMask=0077
+# Hooks may notify over the network (ntfy, mail); use PrivateNetwork=yes
+# if yours do not.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
