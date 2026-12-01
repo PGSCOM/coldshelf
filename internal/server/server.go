@@ -25,10 +25,11 @@ import (
 )
 
 type Server struct {
-	catalog *catalog.Catalog
-	jobs    *jobManager
-	version string
-	handler http.Handler
+	catalog   *catalog.Catalog
+	jobs      *jobManager
+	summaries redundancyCache
+	version   string
+	handler   http.Handler
 }
 
 func New(c *catalog.Catalog, version string) (*Server, error) {

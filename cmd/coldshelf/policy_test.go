@@ -75,10 +75,12 @@ func TestPolicyCommand(t *testing.T) {
 	}
 	out, code = runCLI(t, "policy", "Solo", "--retire", "--json", "--db", dbPath)
 	var dryRun struct {
-		DryRun bool                    `json:"dry_run"`
-		Risk   catalog.DriveRedundancy `json:"risk"`
+		DryRun bool `json:"dry_run"`
+		Risk   struct {
+			LosesLastCopy catalog.Totals `json:"loses_last_copy"`
+		} `json:"risk"`
 	}
-	if code != 0 || json.Unmarshal([]byte(out), &dryRun) != nil || !dryRun.DryRun || dryRun.Risk.OnlyHere.Contents != 1 {
+	if code != 0 || json.Unmarshal([]byte(out), &dryRun) != nil || !dryRun.DryRun || dryRun.Risk.LosesLastCopy.Contents != 1 {
 		t.Fatalf("retire dry run JSON: exit %d\n%s", code, out)
 	}
 	if out, _ = runCLI(t, "policy", "Solo", "--db", dbPath); !strings.Contains(out, "Retired:       no") {
@@ -91,8 +93,17 @@ func TestPolicyCommand(t *testing.T) {
 	if out, code = runCLI(t, "due", "--db", dbPath); code != 0 || !strings.Contains(out, "No drive is due") {
 		t.Fatalf("a retired drive is due: exit %d\n%s", code, out)
 	}
-	if out, code = runCLI(t, "policy", "Solo", "--unretire", "--db", dbPath); code != 0 || !strings.Contains(out, "Retired:       no") {
-		t.Fatalf("unretire: exit %d\n%s", code, out)
+	// Unretiring a drive not verified since its retirement warns: the disk may have been reused.
+	var stdout, stderr bytes.Buffer
+	err := run([]string{"policy", "Solo", "--unretire", "--db", dbPath}, &stdout, &stderr)
+	if err != nil || !strings.Contains(stdout.String(), "Retired:       no") || !strings.Contains(stderr.String(), "has not been verified since it was retired") {
+		t.Fatalf("unretire: %v\n%s\n%s", err, stdout.String(), stderr.String())
+	}
+
+	// A second drive with the same file: retiring one drops it below 2 copies.
+	scanTree(t, dbPath, "Twin", "full", map[string]string{"a.txt": "only here"})
+	if out, code = runCLI(t, "policy", "Twin", "--retire", "--db", dbPath); code != 0 || !strings.Contains(out, "1 contents (9 B) would drop below 2 copies, 0 contents") {
+		t.Fatalf("retire dry run with a twin: exit %d\n%s", code, out)
 	}
 
 	// A mistyped catalog path is an error, never a new empty catalog.
@@ -165,7 +176,7 @@ func TestRedundancyCommandExitCodes(t *testing.T) {
 	files := map[string]string{"a.txt": "alpha", "big.bin": strings.Repeat("x", 4096)}
 	scanTree(t, dbPath, "One", "full", files)
 	out, code := runCLI(t, "redundancy", "--db", dbPath)
-	if code != 2 || !strings.Contains(out, "Below 2 copies:    2 contents") || !strings.Contains(out, "4.10 KB  1 copies  One  big.bin") {
+	if code != 2 || !strings.Contains(out, "Below 2 copies:    2 contents") || !strings.Contains(out, "4.10 KB  1 copies (0 verified)  One  big.bin") {
 		t.Fatalf("single copies: exit %d\n%s", code, out)
 	}
 	scanTree(t, dbPath, "Two", "full", files)

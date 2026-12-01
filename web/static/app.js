@@ -268,7 +268,7 @@ function identitySummary(report) {
 // Policies, due drives and copies (read-only; edited with "coldshelf policy").
 const siteNames = { onsite: "On-site", offsite: "Off-site", remote: "Remote" };
 const mediaNames = { hdd: "HDD", ssd: "SSD", lto: "LTO tape", optical: "Optical disc", nas: "NAS", cloud: "Cloud", other: "Other media" };
-const cadenceNames = { drive: "set for this drive", aged: "drive over 5 years old", default: "default" };
+const cadenceNames = { drive: "set for this drive", aged: "drive over 5 years old", default: "default", invalid_purchase_date: "purchase date unreadable, treated as old" };
 
 function policySummary(schedule) {
   const policy = schedule.policy;
@@ -276,7 +276,8 @@ function policySummary(schedule) {
   if (policy.retired_at) return [...parts, `Retired ${formatDate(policy.retired_at)}, no longer counts as a copy`].join(" · ");
   parts.push(`Verify every ${schedule.cadence_days} days (${cadenceNames[schedule.cadence_source] || schedule.cadence_source})`);
   if (policy.purchased_on) parts.push(`Bought ${policy.purchased_on}`);
-  parts.push(schedule.due_at ? `${schedule.reasons.includes("overdue") ? "Overdue since" : "Next due"} ${formatDate(schedule.due_at)}` : "Never verified completely");
+  if (schedule.reasons.includes("clock_skew")) parts.push(`Last verification dated ${formatDate(schedule.last_verified_at)}, in the future: verify again`);
+  else parts.push(schedule.due_at ? `${schedule.reasons.includes("overdue") ? "Overdue since" : "Next due"} ${formatDate(schedule.due_at)}` : "Never verified completely");
   return parts.join(" · ");
 }
 
@@ -285,7 +286,8 @@ function dueText(item) {
   const text = {
     problems: () => `${formatCount(item.last_complete_problems)} problem file${item.last_complete_problems === 1 ? "" : "s"} found`,
     failed: () => "Last run failed",
-    unfinished: () => `Last run ${item.latest_run.status}, resume it`,
+    unfinished: () => item.latest_run.status === "running" ? "Verification still marked running" : `Last run ${item.latest_run.status}, resume it`,
+    clock_skew: () => "Last verification dated in the future",
     never_verified: () => "Never verified",
     overdue: () => `Overdue since ${formatDate(item.due_at)}`,
     due_soon: () => `Due ${formatDate(item.due_at)}`,
@@ -294,7 +296,7 @@ function dueText(item) {
 }
 
 function dueUrgent(item) {
-  return ["problems", "failed", "overdue", "never_verified", "unfinished"].some((reason) => item.reasons.includes(reason));
+  return ["problems", "failed", "overdue", "never_verified", "unfinished", "clock_skew"].some((reason) => item.reasons.includes(reason));
 }
 
 // Label/value rows for the copies panel; alarm marks data at risk.
@@ -305,8 +307,10 @@ function copiesRows(report) {
     { label: "One copy only", value: amount(report.single_copy), alarm: report.single_copy.contents > 0 },
   ];
   if (report.no_valid_copy.contents) rows.push({ label: "No valid copy", value: amount(report.no_valid_copy), alarm: true });
+  rows.push({ label: `Under ${report.min_copies} verified copies`, value: amount(report.under_min_verified_copies), alarm: report.under_min_verified_copies.contents > 0 });
   rows.push({ label: "3-2-1 met", value: `${formatCount(report.three_two_one.met.contents)} of ${formatCount(report.hashed.contents)} contents`, alarm: false });
-  rows.push({ label: "Unknown, no SHA-256", value: amount(report.unknown), alarm: false });
+  rows.push({ label: "Unknown, no SHA-256", value: amount(report.unknown), alarm: report.unknown.files > 0 });
+  report.shared_disks.forEach((group) => rows.push({ label: "Same disk, one copy", value: group.drives.map((drive) => drive.name).join(", "), alarm: false }));
   report.per_drive.filter((drive) => drive.only_here.contents > 0)
     .sort((a, b) => b.only_here.bytes - a.only_here.bytes).slice(0, 3)
     .forEach((drive) => rows.push({ label: `Only on ${drive.drive.name}`, value: amount(drive.only_here), alarm: true, driveId: drive.drive.id }));
@@ -314,7 +318,7 @@ function copiesRows(report) {
 }
 
 function copiesSummary(report) {
-  const fleet = `${report.drives} drive${report.drives === 1 ? "" : "s"} · ${report.offsite_drives} off-site`;
+  const fleet = `${report.drives} drive${report.drives === 1 ? "" : "s"} · ${report.verified_drives} verified · ${report.offsite_drives} off-site`;
   return report.min_copies === 2 ? fleet : `${fleet} · need ${report.min_copies}`;
 }
 
@@ -331,7 +335,7 @@ async function loadCare() {
     due.innerHTML = `<li class="care-empty">${escapeHTML(error.message)}</li>`;
   }
   try {
-    const report = await api("/api/redundancy?limit=1");
+    const report = await api("/api/redundancy?limit=0");
     const rows = copiesRows(report);
     $("#copies-summary").textContent = copiesSummary(report);
     copies.innerHTML = rows.length ? rows.map((row) => `<div${row.alarm ? ' class="alarm"' : ""}><dt>${row.driveId ? `<button type="button" class="text-button" data-copies-drive="${escapeHTML(row.driveId)}">${escapeHTML(row.label)}</button>` : escapeHTML(row.label)}</dt><dd>${escapeHTML(row.value)}</dd></div>`).join("")
@@ -351,7 +355,7 @@ async function loadPolicy() {
     const schedule = await api(`/api/drives/${encodeURIComponent(drive.id)}/policy`);
     if (state.selectedDrive !== drive) return;
     status.textContent = policySummary(schedule);
-    status.classList.toggle("alarm", schedule.reasons.includes("overdue"));
+    status.classList.toggle("alarm", dueUrgent(schedule));
   } catch (error) {
     status.textContent = `Could not load policy: ${error.message}`;
   }

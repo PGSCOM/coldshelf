@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -100,33 +101,33 @@ func policyCommand(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if retiring := options.patch.Retired != nil && *options.patch.Retired; retiring {
-		current, err := c.GetDrivePolicy(ctx, drive.ID)
+	current, err := c.GetDrivePolicy(ctx, drive.ID)
+	if err != nil {
+		return err
+	}
+	if retiring := options.patch.Retired != nil && *options.patch.Retired; retiring && !current.Retired() {
+		risk, err := driveRisk(ctx, c, drive.ID)
 		if err != nil {
 			return err
 		}
-		if !current.Retired() {
-			risk, err := driveRisk(ctx, c, drive.ID)
-			if err != nil {
-				return err
+		effect := fmt.Sprintf("%s contents (%s) would drop below %d copies, %s contents (%s) would have no valid copy left, and its %s files (%s) without a full SHA-256 have unknown copies",
+			formatThousands(risk.DropsBelowMin.Contents), humanBytes(risk.DropsBelowMin.Bytes), risk.MinCopies,
+			formatThousands(risk.LosesLastCopy.Contents), humanBytes(risk.LosesLastCopy.Bytes),
+			formatThousands(risk.Unknown.Files), humanBytes(risk.Unknown.Bytes))
+		if !options.confirmed {
+			if options.json {
+				return json.NewEncoder(stdout).Encode(struct {
+					DryRun bool       `json:"dry_run"`
+					Risk   retireRisk `json:"risk"`
+				}{true, risk})
 			}
-			loses := fmt.Sprintf("%s contents (%s) have no other valid copy, and %s files (%s) have no full SHA-256, so their other copies are unknown",
-				formatThousands(risk.OnlyHere.Contents), humanBytes(risk.OnlyHere.Bytes), formatThousands(risk.Unknown.Files), humanBytes(risk.Unknown.Bytes))
-			if !options.confirmed {
-				if options.json {
-					return json.NewEncoder(stdout).Encode(struct {
-						DryRun bool                    `json:"dry_run"`
-						Risk   catalog.DriveRedundancy `json:"risk"`
-					}{true, risk})
-				}
-				fmt.Fprintf(stdout, "Dry run: nothing changed. Retiring %s stops counting it as a copy and removes it from 'coldshelf due'.\n", drive.Name)
-				fmt.Fprintf(stdout, "On this drive, %s.\n", loses)
-				fmt.Fprintln(stdout, "Run again with --yes to retire it. Retiring never deletes anything.")
-				return nil
-			}
-			if risk.OnlyHere.Contents > 0 || risk.Unknown.Files > 0 {
-				fmt.Fprintf(stderr, "Warning: retired %s; on it, %s. See 'coldshelf redundancy'.\n", drive.Name, loses)
-			}
+			fmt.Fprintf(stdout, "Dry run: nothing changed. Retiring %s stops counting it as a copy and removes it from 'coldshelf due'.\n", drive.Name)
+			fmt.Fprintf(stdout, "If it is retired, %s.\n", effect)
+			fmt.Fprintln(stdout, "Run again with --yes to retire it. Retiring never deletes anything.")
+			return nil
+		}
+		if risk.DropsBelowMin.Contents > 0 || risk.LosesLastCopy.Contents > 0 || risk.Unknown.Files > 0 {
+			fmt.Fprintf(stderr, "Warning: retiring %s: %s. See 'coldshelf redundancy'.\n", drive.Name, effect)
 		}
 	}
 	if options.patch != (catalog.PolicyPatch{}) {
@@ -138,6 +139,11 @@ func policyCommand(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
+	if unretiring := options.patch.Retired != nil && !*options.patch.Retired; unretiring && current.Retired() &&
+		schedule.LastVerifiedAt.Before(current.RetiredAt) {
+		fmt.Fprintf(stderr, "Warning: %s has not been verified since it was retired on %s, but its catalog counts as copies again. If the disk was reused or wiped, rescan it; otherwise verify it.\n",
+			drive.Name, current.RetiredAt.Local().Format(time.DateOnly))
+	}
 	if options.json {
 		return json.NewEncoder(stdout).Encode(schedule)
 	}
@@ -145,20 +151,38 @@ func policyCommand(args []string, stdout, stderr io.Writer) error {
 	return nil
 }
 
-// driveRisk is what retiring driveID would leave without a counted copy.
-// ponytail: runs the whole redundancy report (seconds per million files);
-// fine for a one-off dry run.
-func driveRisk(ctx context.Context, c *catalog.Catalog, driveID string) (catalog.DriveRedundancy, error) {
-	report, err := c.Redundancy(ctx, 2, 1)
+// retireRisk is what retiring a drive would do to the copy counts.
+type retireRisk struct {
+	MinCopies     int                `json:"min_copies"`
+	DropsBelowMin catalog.Totals     `json:"drops_below_min_copies"` // contents and bytes
+	LosesLastCopy catalog.Totals     `json:"loses_last_copy"`        // contents and bytes
+	Unknown       catalog.FileTotals `json:"unknown"`                // its files without a full SHA-256
+}
+
+// driveRisk compares the redundancy summary with and without driveID.
+// ponytail: two full summaries (seconds per million files); fine for a
+// one-off dry run.
+func driveRisk(ctx context.Context, c *catalog.Catalog, driveID string) (retireRisk, error) {
+	before, err := c.Redundancy(ctx, catalog.RedundancyOptions{})
 	if err != nil {
-		return catalog.DriveRedundancy{}, err
+		return retireRisk{}, err
 	}
-	for _, item := range report.PerDrive {
+	after, err := c.Redundancy(ctx, catalog.RedundancyOptions{AssumeRetired: driveID})
+	if err != nil {
+		return retireRisk{}, err
+	}
+	// Retiring only removes copies, so every content under before is still
+	// under after: the differences are exactly the newly affected contents.
+	risk := retireRisk{MinCopies: before.MinCopies,
+		DropsBelowMin: catalog.Totals{Contents: after.UnderMin.Contents - before.UnderMin.Contents, Bytes: after.UnderMin.Bytes - before.UnderMin.Bytes},
+		LosesLastCopy: catalog.Totals{Contents: after.NoValidCopy.Contents - before.NoValidCopy.Contents, Bytes: after.NoValidCopy.Bytes - before.NoValidCopy.Bytes},
+	}
+	for _, item := range before.PerDrive {
 		if item.Drive.ID == driveID {
-			return item, nil
+			risk.Unknown = item.Unknown
 		}
 	}
-	return catalog.DriveRedundancy{}, nil
+	return risk, nil
 }
 
 func printPolicy(w io.Writer, schedule catalog.DriveDue) {
@@ -186,6 +210,8 @@ func cadenceNote(source string) string {
 		return "set for this drive"
 	case catalog.CadenceAged:
 		return fmt.Sprintf("bought more than %d years ago", catalog.AgedDriveYears)
+	case catalog.CadenceBadDate:
+		return "purchase date unreadable, so treated as an old drive; fix it with --purchased"
 	default:
 		return "global default"
 	}
@@ -194,9 +220,13 @@ func cadenceNote(source string) string {
 // describeSchedule explains in one line when a drive is due and why.
 func describeSchedule(item catalog.DriveDue) string {
 	var parts []string
-	if item.DueAt.IsZero() {
+	switch {
+	case item.DueAt.IsZero():
 		parts = append(parts, "never verified completely")
-	} else {
+	case slices.Contains(item.Reasons, catalog.DueClockSkew):
+		parts = append(parts, fmt.Sprintf("the last complete verification is dated %s, in the future (clock skew?); verify again to get a trustworthy date",
+			item.LastVerifiedAt.Local().Format(time.DateOnly)))
+	default:
 		parts = append(parts, fmt.Sprintf("last complete %s, due %s", item.LastVerifiedAt.Local().Format(time.DateOnly), item.DueAt.Local().Format(time.DateOnly)))
 	}
 	for _, reason := range item.Reasons {
@@ -206,7 +236,11 @@ func describeSchedule(item catalog.DriveDue) string {
 		case catalog.DueSoon:
 			parts = append(parts, "due soon")
 		case catalog.DueUnfinished:
-			parts = append(parts, fmt.Sprintf("latest run %d is %s (resume it with verify --resume)", item.LatestRun.ID, item.LatestRun.Status))
+			if item.LatestRun.Status == "running" {
+				parts = append(parts, fmt.Sprintf("latest run %d is still marked running (verify --resume once it stops)", item.LatestRun.ID))
+			} else {
+				parts = append(parts, fmt.Sprintf("latest run %d is %s (resume it with verify --resume)", item.LatestRun.ID, item.LatestRun.Status))
+			}
 		case catalog.DueFailed:
 			parts = append(parts, fmt.Sprintf("latest run %d failed", item.LatestRun.ID))
 		case catalog.DueProblems:

@@ -27,13 +27,13 @@ func parseRedundancyOptions(args []string, stderr io.Writer) (redundancyOptions,
 	flags.SetOutput(stderr)
 	dbPath := flags.String("db", defaults, "catalog database path")
 	minCopies := flags.Int("min-copies", 2, "copies on distinct drives each content needs")
-	limit := flags.Int("limit", catalog.DefaultRedundancyLimit, "largest under-copied contents to list")
+	limit := flags.Int("limit", catalog.DefaultRedundancyLimit, "largest under-copied contents to list (0 to 1000)")
 	allowUnhashed := flags.Bool("allow-unhashed", false, "exit 0 even if some files have no full SHA-256")
 	jsonOutput := flags.Bool("json", false, "print machine-readable JSON")
 	if err := flags.Parse(interspersed(args, "allow-unhashed", "json")); err != nil {
 		return redundancyOptions{}, err
 	}
-	if flags.NArg() != 0 || *minCopies < 1 || *minCopies > 100 || *limit < 1 || *limit > catalog.MaxRedundancyLimit {
+	if flags.NArg() != 0 || *minCopies < 1 || *minCopies > 100 || *limit < 0 || *limit > catalog.MaxRedundancyLimit {
 		return redundancyOptions{}, errors.New("usage: coldshelf redundancy [--min-copies N] [--limit N] [--allow-unhashed] [--json]")
 	}
 	return redundancyOptions{dbPath: *dbPath, minCopies: *minCopies, limit: *limit, allowUnhashed: *allowUnhashed, json: *jsonOutput}, nil
@@ -52,7 +52,7 @@ func redundancyCommand(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 	defer c.Close()
-	report, err := c.Redundancy(context.Background(), options.minCopies, options.limit)
+	report, err := c.Redundancy(context.Background(), catalog.RedundancyOptions{MinCopies: options.minCopies, Limit: options.limit})
 	if err != nil {
 		return err
 	}
@@ -87,10 +87,22 @@ func printRedundancy(w io.Writer, report catalog.RedundancyReport) {
 	if media == "" {
 		media = "none"
 	}
-	fmt.Fprintf(w, "Copies on distinct drives (need %d). Retired drives and copies verification found damaged do not count.\n", report.MinCopies)
-	fmt.Fprintf(w, "Drives:            %d active, media %s, %d off-site\n", report.Drives, media, report.OffsiteDrives)
+	fmt.Fprintf(w, "Copies on distinct physical disks (need %d). Retired drives and copies verification found damaged do not count.\n", report.MinCopies)
+	fmt.Fprintf(w, "Drives:            %d active (%d verified within their cadence), media %s, %d off-site\n",
+		report.Drives, report.VerifiedDrives, media, report.OffsiteDrives)
+	for _, group := range report.SharedDisks {
+		var names, ids []string
+		for _, drive := range group.Drives {
+			names = append(names, drive.Name)
+		}
+		for _, id := range group.Identities {
+			ids = append(ids, id.Kind+" "+id.Value)
+		}
+		fmt.Fprintf(w, "Same disk:         %s count as one copy (shared %s)\n", strings.Join(names, ", "), strings.Join(ids, ", "))
+	}
 	fmt.Fprintf(w, "Hashed contents:   %s\n", totals(report.Hashed))
 	fmt.Fprintf(w, "Below %d copies:    %s\n", report.MinCopies, totals(report.UnderMin))
+	fmt.Fprintf(w, "  verified copies: %s below %d copies on drives verified within their cadence\n", totals(report.UnderMinVerified), report.MinCopies)
 	fmt.Fprintf(w, "  one copy:        %s\n", totals(report.SingleCopy))
 	fmt.Fprintf(w, "  no valid copy:   %s (only on retired drives, or every copy damaged)\n", totals(report.NoValidCopy))
 	rule := report.ThreeTwoOne
@@ -113,7 +125,7 @@ func printRedundancy(w io.Writer, report catalog.RedundancyReport) {
 			if len(item.Locations) > 0 {
 				path = item.Locations[0].Path
 			}
-			fmt.Fprintf(w, "  %10s  %d copies  %s  %s\n", humanBytes(item.Size), item.Copies, item.DriveNames(), path)
+			fmt.Fprintf(w, "  %10s  %d copies (%d verified)  %s  %s\n", humanBytes(item.Size), item.Copies, item.VerifiedCopies, item.DriveNames(), path)
 		}
 		if int64(len(report.Under)) < report.UnderMin.Contents {
 			fmt.Fprintf(w, "  ... %s more (--limit, or --json)\n", formatThousands(report.UnderMin.Contents-int64(len(report.Under))))

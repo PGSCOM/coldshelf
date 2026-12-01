@@ -1,9 +1,11 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/CAOShurong/coldshelf/internal/catalog"
@@ -46,13 +48,49 @@ func (s *Server) redundancy(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
-	limit, err := boundedQueryInt(r, "limit", catalog.DefaultRedundancyLimit, 1, catalog.MaxRedundancyLimit)
+	limit, err := boundedQueryInt(r, "limit", catalog.DefaultRedundancyLimit, 0, catalog.MaxRedundancyLimit)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
-	report, err := s.catalog.Redundancy(r.Context(), minCopies, limit)
+	options := catalog.RedundancyOptions{MinCopies: minCopies, Limit: limit}
+	if limit > 0 {
+		report, err := s.catalog.Redundancy(r.Context(), options)
+		respond(w, report, err)
+		return
+	}
+	report, err := s.summaries.get(r.Context(), s.catalog, options)
 	respond(w, report, err)
+}
+
+// redundancyCache keeps the last summary (limit 0, what the library view
+// loads) until anything it reads changes, so reloading the page is cheap.
+// The lock also makes concurrent loads compute it once.
+type redundancyCache struct {
+	mu     sync.Mutex
+	key    string
+	report catalog.RedundancyReport
+}
+
+func (cache *redundancyCache) get(ctx context.Context, c *catalog.Catalog, options catalog.RedundancyOptions) (catalog.RedundancyReport, error) {
+	now := time.Now()
+	fingerprint, err := c.RedundancyFingerprint(ctx, now)
+	if err != nil {
+		return catalog.RedundancyReport{}, err
+	}
+	key := strconv.Itoa(options.MinCopies) + "|" + fingerprint
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	if cache.key == key {
+		return cache.report, nil
+	}
+	options.Now = now
+	report, err := c.Redundancy(ctx, options)
+	if err != nil {
+		return catalog.RedundancyReport{}, err
+	}
+	cache.key, cache.report = key, report
+	return report, nil
 }
 
 // drivePolicy returns a drive's policy and verification schedule. Policies

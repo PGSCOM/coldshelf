@@ -12,6 +12,14 @@ func SetLinkFileForTest(link func(oldname, newname string) error) func() {
 	return func() { linkFile, renameNoReplace = previousLink, previousRename }
 }
 
+// SetLatestJoinForTest replaces the join that makes latest snapshots the
+// outer loop of the redundancy aggregation. Callers must not run in parallel.
+func SetLatestJoinForTest(join string) func() {
+	previous := latestJoin
+	latestJoin = join
+	return func() { latestJoin = previous }
+}
+
 // SetRenameNoReplaceForTest wraps the no-replace rename step of publishing.
 func SetRenameNoReplaceForTest(wrap func(rename func(oldname, newname string) error, oldname, newname string) error) func() {
 	previous := renameNoReplace

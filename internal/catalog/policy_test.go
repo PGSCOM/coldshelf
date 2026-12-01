@@ -106,6 +106,7 @@ func TestVerifyCadence(t *testing.T) {
 		{catalog.DrivePolicy{PurchasedOn: "2021-12-01"}, 365, catalog.CadenceDefault}, // exactly 5 years: not more
 		{catalog.DrivePolicy{PurchasedOn: "2021-11-30"}, 180, catalog.CadenceAged},
 		{catalog.DrivePolicy{PurchasedOn: "2010-01-01", VerifyEveryDays: ptr(400)}, 400, catalog.CadenceDrive},
+		{catalog.DrivePolicy{PurchasedOn: "2001/01/05"}, 180, catalog.CadenceBadDate}, // unreadable: treated as old
 	} {
 		days, source := catalog.VerifyCadence(test.policy, now)
 		if days != test.days || source != test.source {
@@ -121,7 +122,7 @@ func TestDueDrives(t *testing.T) {
 	now := time.Now()
 	drives := map[string]catalog.Drive{}
 	snapshots := map[string]int64{}
-	for _, name := range []string{"Never", "Fresh", "Old", "Aged", "Soon", "Cut", "Broken", "Damaged", "Retired", "Fixed"} {
+	for _, name := range []string{"Never", "Fresh", "Old", "Aged", "Soon", "Cut", "Broken", "Damaged", "Retired", "Fixed", "Future"} {
 		drive, err := db.CreateDrive(ctx, catalog.NewDrive{Name: name})
 		if err != nil {
 			t.Fatal(err)
@@ -151,7 +152,8 @@ func TestDueDrives(t *testing.T) {
 		t.Fatal(err)
 	}
 	run("Fixed", "complete", days(30), corrupt)
-	run("Fixed", "complete", days(3)) // the latest complete run is clean
+	run("Fixed", "complete", days(3))                // the latest complete run is clean
+	run("Future", "complete", now.AddDate(10, 0, 0)) // clock was ahead: never hides the drive
 
 	due, err := db.DueDrives(ctx, now, 30)
 	if err != nil {
@@ -171,6 +173,7 @@ func TestDueDrives(t *testing.T) {
 		"Cut":     {catalog.DueUnfinished},
 		"Broken":  {catalog.DueFailed},
 		"Damaged": {catalog.DueProblems},
+		"Future":  {catalog.DueClockSkew},
 	}
 	if len(got) != len(want) {
 		t.Fatalf("due drives %v, want %v", got, want)
@@ -180,8 +183,8 @@ func TestDueDrives(t *testing.T) {
 			t.Errorf("%s: reasons %v, want %v", name, got[name], reasons)
 		}
 	}
-	// Never verified first, then by due date: Old (35 days ago) before Aged (20 days ago).
-	if order[0] != "Never" || order[1] != "Old" || order[2] != "Aged" || order[3] != "Soon" {
+	// Untrusted dates first (by name), then by due date: Old (35 days ago) before Aged (20 days ago).
+	if !slices.Equal(order[:5], []string{"Future", "Never", "Old", "Aged", "Soon"}) {
 		t.Fatalf("order %v", order)
 	}
 	// Without a window, "Soon" is not due yet.

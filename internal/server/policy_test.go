@@ -69,7 +69,20 @@ func TestDueRedundancyAndPolicyEndpoints(t *testing.T) {
 		schedule.CadenceDays != catalog.DefaultVerifyEveryDays {
 		t.Fatalf("policy: %d %+v", code, schedule)
 	}
+	// The summary (limit 0) is cached until the catalog changes.
+	var summary catalog.RedundancyReport
+	if code := get("/api/redundancy?limit=0", &summary); code != http.StatusOK || len(summary.Under) != 0 || summary.OffsiteDrives != 1 {
+		t.Fatalf("summary: %d %+v", code, summary)
+	}
+	onsite := "onsite"
+	if _, err := db.SetDrivePolicy(ctx, drive.ID, catalog.PolicyPatch{Site: &onsite}); err != nil {
+		t.Fatal(err)
+	}
+	if code := get("/api/redundancy?limit=0", &summary); code != http.StatusOK || summary.OffsiteDrives != 0 {
+		t.Fatalf("stale summary after a policy change: %d %+v", code, summary)
+	}
 	for path, want := range map[string]int{
+		"/api/redundancy?limit=1001":      http.StatusBadRequest,
 		"/api/drives/drv_missing/policy":  http.StatusNotFound,
 		"/api/due?within=-1":              http.StatusBadRequest,
 		"/api/redundancy?min_copies=0":    http.StatusBadRequest,

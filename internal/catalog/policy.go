@@ -185,13 +185,21 @@ const (
 	DueUnfinished    = "unfinished"     // the latest run is running or interrupted
 	DueFailed        = "failed"         // the latest run failed (for example, the drive was unplugged)
 	DueProblems      = "problems"       // the last complete run found corrupt, modified, missing or unreadable files
+	DueClockSkew     = "clock_skew"     // the last complete run is dated in the future: its date cannot be trusted
 )
+
+// ClockSkewTolerance is how far in the future a completion date may be before
+// the schedule stops trusting it.
+const ClockSkewTolerance = 24 * time.Hour
 
 // Cadence sources.
 const (
 	CadenceDrive   = "drive"   // set for this drive
 	CadenceAged    = "aged"    // bought more than AgedDriveYears ago
 	CadenceDefault = "default" // global default
+	// CadenceBadDate: purchased_on is not a YYYY-MM-DD date (written outside
+	// the CLI); the drive is treated as old, the safe direction.
+	CadenceBadDate = "invalid_purchase_date"
 )
 
 // DriveDue is a drive's verification schedule. DueAt is zero when the drive
@@ -217,7 +225,14 @@ func VerifyCadence(policy DrivePolicy, now time.Time) (int, string) {
 	if policy.VerifyEveryDays != nil {
 		return *policy.VerifyEveryDays, CadenceDrive
 	}
-	if day, err := time.Parse(time.DateOnly, policy.PurchasedOn); err == nil && day.AddDate(AgedDriveYears, 0, 0).Before(now) {
+	if policy.PurchasedOn == "" {
+		return DefaultVerifyEveryDays, CadenceDefault
+	}
+	day, err := time.Parse(time.DateOnly, policy.PurchasedOn)
+	switch {
+	case err != nil:
+		return AgedVerifyEveryDays, CadenceBadDate
+	case day.AddDate(AgedDriveYears, 0, 0).Before(now):
 		return AgedVerifyEveryDays, CadenceAged
 	}
 	return DefaultVerifyEveryDays, CadenceDefault
@@ -288,6 +303,8 @@ func dueReasons(item DriveDue, now time.Time, withinDays int) []string {
 	switch {
 	case item.DueAt.IsZero():
 		reasons = append(reasons, DueNeverVerified)
+	case item.LastVerifiedAt.After(now.Add(ClockSkewTolerance)):
+		reasons = append(reasons, DueClockSkew)
 	case !item.DueAt.After(now):
 		reasons = append(reasons, DueOverdue)
 	case withinDays > 0 && !item.DueAt.After(now.AddDate(0, 0, withinDays)):
@@ -308,15 +325,21 @@ func dueReasons(item DriveDue, now time.Time, withinDays int) []string {
 }
 
 // DueDrives lists the non-retired drives with at least one reason to be
-// verified: never-verified drives first, then by due date.
+// verified: never-verified and clock-skewed drives first, then by due date.
 func (c *Catalog) DueDrives(ctx context.Context, now time.Time, withinDays int) ([]DriveDue, error) {
 	all, err := c.DriveSchedules(ctx, now, withinDays)
 	if err != nil {
 		return nil, err
 	}
 	due := slices.DeleteFunc(all, func(item DriveDue) bool { return len(item.Reasons) == 0 })
+	trusted := func(item DriveDue) time.Time { // never verified or skewed: first
+		if slices.Contains(item.Reasons, DueClockSkew) {
+			return time.Time{}
+		}
+		return item.DueAt
+	}
 	sort.SliceStable(due, func(i, j int) bool {
-		a, b := due[i].DueAt, due[j].DueAt
+		a, b := trusted(due[i]), trusted(due[j])
 		if a.IsZero() != b.IsZero() {
 			return a.IsZero()
 		}

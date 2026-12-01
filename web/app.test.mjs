@@ -283,6 +283,9 @@ test("policySummary states the cadence, the next date and retirement", () => {
   const retired = policySummary({ ...schedule, policy: { ...schedule.policy, retired_at: "2026-01-02T00:00:00Z" } });
   assert.match(retired, /^Off-site · HDD · Retired .*, no longer counts as a copy$/);
   assert.doesNotMatch(retired, /Verify every/);
+  const skewed = policySummary({ ...schedule, last_verified_at: "2036-01-01T00:00:00Z", reasons: ["clock_skew"] });
+  assert.match(skewed, /Last verification dated .*, in the future: verify again$/);
+  assert.match(policySummary({ ...schedule, cadence_source: "invalid_purchase_date" }), /purchase date unreadable, treated as old/);
 });
 
 test("dueText lists the most urgent reason first", () => {
@@ -292,6 +295,9 @@ test("dueText lists the most urgent reason first", () => {
   assert.equal(dueText({ reasons: ["never_verified"] }), "Never verified");
   assert.equal(dueUrgent(item), true);
   assert.equal(dueUrgent({ reasons: ["due_soon"] }), false);
+  assert.equal(dueText({ reasons: ["unfinished"], latest_run: { status: "running" } }), "Verification still marked running");
+  assert.equal(dueText({ reasons: ["clock_skew"] }), "Last verification dated in the future");
+  assert.equal(dueUrgent({ reasons: ["clock_skew"] }), true);
 });
 
 test("copiesRows flags single copies and names the biggest single points of failure", () => {
@@ -300,7 +306,8 @@ test("copiesRows flags single copies and names the biggest single points of fail
   const report = {
     min_copies: 2, drives: 3, offsite_drives: 1,
     hashed: totals(10, 14, 5000), single_copy: totals(3, 4, 300), no_valid_copy: totals(0, 0, 0),
-    three_two_one: { met: totals(2, 6, 20) }, unknown: totals(0, 1, 7),
+    three_two_one: { met: totals(2, 6, 20) }, unknown: totals(0, 1, 7), under_min_verified_copies: totals(8, 9, 400),
+    shared_disks: [{ drives: [{ id: "drv_p1", name: "P1" }, { id: "drv_p2", name: "P2" }], identities: [{ kind: "wwn", value: "0x1" }] }],
     per_drive: [
       { drive: { id: "drv_a", name: "A" }, only_here: totals(1, 1, 10) },
       { drive: { id: "drv_b", name: "B" }, only_here: totals(2, 3, 290) },
@@ -308,11 +315,14 @@ test("copiesRows flags single copies and names the biggest single points of fail
     ],
   };
   const rows = copiesRows(report);
-  assert.deepEqual(Array.from(rows, (row) => row.label), ["One copy only", "3-2-1 met", "Unknown, no SHA-256", "Only on B", "Only on A"]);
+  assert.deepEqual(Array.from(rows, (row) => row.label), ["One copy only", "Under 2 verified copies", "3-2-1 met", "Unknown, no SHA-256", "Same disk, one copy", "Only on B", "Only on A"]);
   assert.equal(rows[0].alarm, true);
   assert.equal(rows[0].value, "4 files · 300 B");
-  assert.equal(rows[1].value, "2 of 10 contents");
-  assert.equal(rows[3].driveId, "drv_b");
+  assert.equal(rows[1].alarm, true);
+  assert.equal(rows[2].value, "2 of 10 contents");
+  assert.equal(rows[3].alarm, true); // unknown copies are a warning, not fine
+  assert.equal(rows[4].value, "P1, P2");
+  assert.equal(rows[5].driveId, "drv_b");
   const withLost = copiesRows({ ...report, no_valid_copy: totals(1, 0, 500) });
   assert.equal(withLost[1].label, "No valid copy");
   assert.equal(copiesRows({ ...report, hashed: totals(0, 0, 0), unknown: totals(0, 0, 0) }).length, 0);
