@@ -62,6 +62,8 @@ func run(args []string, stdout, stderr io.Writer) error {
 	switch args[0] {
 	case "serve":
 		return serveCommand(args[1:], stdout, stderr)
+	case "token":
+		return tokenCommand(args[1:], stdout, stderr)
 	case "scan":
 		return scanCommand(args[1:], stdout, stderr)
 	case "verify":
@@ -142,6 +144,8 @@ func printUsage(w io.Writer) {
 
 Usage:
   coldshelf serve [--db PATH] [--listen 127.0.0.1:4877] [--open]
+  coldshelf serve --lan --listen ADDR:PORT --token-file FILE (--tls-cert C --tls-key K | --tls-self-signed) [--allowed-host NAME]... [--lan-allow-writes]
+  coldshelf token new --out FILE
   coldshelf scan PATH [--name NAME] [--drive ID] [--hash none|quick|full] [--max-rate RATE] [--force-identity]
   coldshelf verify DRIVE --path MOUNT [--resume] [--max-rate RATE] [--allow-unhashed] [--force-identity] [--json]
   coldshelf restore DRIVE --path MOUNT --dest DIR [--prefix P]... [--files-from FILE] [--resume] [--allow-unhashed] [--max-rate RATE] [--force-identity] [--json]
@@ -173,13 +177,17 @@ verify exits 0 when every file was verified intact, 2 when it completed but
 found corrupt, modified, missing or unreadable files, or files without a full
 hash (unless --allow-unhashed), and 1 when it was interrupted or refused.
 See docs/VERIFY.md. restore uses the same exit statuses; it never replaces or
-changes an existing file. See docs/RESTORE.md.`)
+changes an existing file. See docs/RESTORE.md.
+
+serve listens on loopback only. --lan shares the UI and API on your network
+behind TLS and a token, read-only unless --lan-allow-writes. See docs/LAN.md.`)
 }
 
 type serveOptions struct {
 	dbPath      string
 	listen      string
 	openBrowser bool
+	lan         lanOptions
 }
 
 func parseServeOptions(args []string, stderr io.Writer) (serveOptions, error) {
@@ -190,20 +198,35 @@ func parseServeOptions(args []string, stderr io.Writer) (serveOptions, error) {
 	flags := flag.NewFlagSet("serve", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	dbPath := flags.String("db", defaults, "catalog database path")
-	listen := flags.String("listen", "127.0.0.1:4877", "loopback address")
+	listen := flags.String("listen", "127.0.0.1:4877", "listen address; loopback unless --lan")
 	openBrowserFlag := flags.Bool("open", false, "open the browser")
+	var lan lanOptions
+	lan.register(flags)
 	if err := flags.Parse(args); err != nil {
+		return serveOptions{}, err
+	}
+	if flags.NArg() > 0 {
+		return serveOptions{}, fmt.Errorf("unexpected argument %q", flags.Arg(0))
+	}
+	if err := lan.validate(*listen); err != nil {
 		return serveOptions{}, err
 	}
 	return serveOptions{
 		dbPath:      *dbPath,
 		listen:      *listen,
 		openBrowser: *openBrowserFlag,
+		lan:         lan,
 	}, nil
 }
 
 func serveCommand(args []string, stdout, stderr io.Writer) error {
 	options, err := parseServeOptions(args, stderr)
+	if err != nil {
+		return err
+	}
+	// Read the token and certificate before touching the catalog, so a
+	// refused LAN setup leaves nothing behind.
+	lanConfig, fingerprint, err := options.lan.config(options.listen)
 	if err != nil {
 		return err
 	}
@@ -216,10 +239,19 @@ func serveCommand(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
+	url := "http://" + options.listen
+	if lanConfig != nil {
+		if err := srv.EnableLAN(*lanConfig); err != nil {
+			return err
+		}
+		url = "https://" + options.listen
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	url := "http://" + options.listen
 	fmt.Fprintf(stdout, "ColdShelf %s\nCatalog: %s\nOpen:    %s\n", version, c.Path(), url)
+	if lanConfig != nil {
+		printLANStatus(stdout, *lanConfig, fingerprint)
+	}
 	openBrowserIfRequested(options.openBrowser, url, stderr, openBrowser, 250*time.Millisecond)
 	return srv.ListenAndServe(ctx, options.listen)
 }

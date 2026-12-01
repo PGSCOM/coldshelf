@@ -121,6 +121,6 @@ no target or temporary catalog file is created.
 
 ## HTTP boundary
 
-The server accepts only loopback listen addresses. Every request also passes Host and Origin checks. The browser interface uses same-origin JSON requests, and content is served from `go:embed` with a restrictive Content Security Policy.
+The server accepts only loopback listen addresses unless started with `--lan`, which adds TLS, token or session authentication for non-loopback clients and read-only LAN access by default (see [LAN.md](LAN.md)). Every request also passes Host and Origin checks. The browser interface uses same-origin JSON requests, and content is served from `go:embed` with a restrictive Content Security Policy.
 
 Scan requests are asynchronous. The in-memory job registry exposes progress for the lifetime of the process; durable outcomes live in the snapshot table. Restarting during a job leaves no partially visible file tree.

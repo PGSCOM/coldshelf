@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -29,7 +30,10 @@ type Server struct {
 	jobs      *jobManager
 	summaries redundancyCache
 	version   string
+	mux       *http.ServeMux
 	handler   http.Handler
+	lan       *lanGate    // nil: loopback-only (the default)
+	tlsConfig *tls.Config // set with lan
 }
 
 func New(c *catalog.Catalog, version string) (*Server, error) {
@@ -70,15 +74,18 @@ func New(c *catalog.Catalog, version string) (*Server, error) {
 	mux.HandleFunc("POST /api/jobs/{id}/cancel", s.cancelJob)
 	mux.HandleFunc("GET /api/export", s.export)
 	mux.Handle("/", spaHandler(static))
-	s.handler = securityMiddleware(mux)
+	s.mux = mux
+	s.handler = securityMiddleware(mux, nil)
 	return s, nil
 }
 
 func (s *Server) Handler() http.Handler { return s.handler }
 
 func (s *Server) ListenAndServe(ctx context.Context, address string) error {
-	if err := validateLoopbackAddress(address); err != nil {
-		return err
+	if s.lan == nil {
+		if err := ValidateLoopbackAddress(address); err != nil {
+			return err
+		}
 	}
 	httpServer := &http.Server{
 		Addr:              address,
@@ -86,9 +93,16 @@ func (s *Server) ListenAndServe(ctx context.Context, address string) error {
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       60 * time.Second,
 		MaxHeaderBytes:    1 << 20,
+		TLSConfig:         s.tlsConfig,
 	}
 	errCh := make(chan error, 1)
-	go func() { errCh <- httpServer.ListenAndServe() }()
+	go func() {
+		if s.lan != nil {
+			errCh <- httpServer.ListenAndServeTLS("", "")
+			return
+		}
+		errCh <- httpServer.ListenAndServe()
+	}()
 	select {
 	case err := <-errCh:
 		if errors.Is(err, http.ErrServerClosed) {
@@ -106,7 +120,8 @@ func (s *Server) ListenAndServe(ctx context.Context, address string) error {
 	}
 }
 
-func validateLoopbackAddress(address string) error {
+// ValidateLoopbackAddress refuses any listen address that is not loopback.
+func ValidateLoopbackAddress(address string) error {
 	host, _, err := net.SplitHostPort(address)
 	if err != nil {
 		return fmt.Errorf("invalid listen address: %w", err)
@@ -116,15 +131,17 @@ func validateLoopbackAddress(address string) error {
 	}
 	ip := net.ParseIP(host)
 	if ip == nil || !ip.IsLoopback() {
-		return fmt.Errorf("ColdShelf only binds to loopback addresses; got %q", host)
+		return fmt.Errorf("ColdShelf only binds to loopback addresses without --lan; got %q (see docs/LAN.md)", host)
 	}
 	return nil
 }
 
-func (s *Server) health(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{
-		"status": "ok", "version": s.version, "catalog": s.catalog.Path(),
-	})
+func (s *Server) health(w http.ResponseWriter, r *http.Request) {
+	value := map[string]any{"status": "ok", "version": s.version, "catalog": s.catalog.Path()}
+	if info, ok := r.Context().Value(accessKey{}).(access); ok {
+		value["lan"] = info // only in LAN mode
+	}
+	writeJSON(w, http.StatusOK, value)
 }
 
 func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
@@ -377,25 +394,18 @@ func spaHandler(static fs.FS) http.Handler {
 	})
 }
 
-func securityMiddleware(next http.Handler) http.Handler {
+// securityMiddleware rejects DNS-rebinding and cross-origin requests: Host and
+// Origin must name loopback or, in LAN mode, one of the allowed hosts.
+func securityMiddleware(next http.Handler, allowed map[string]bool) http.Handler {
+	hostOK := func(host string) bool { return isLoopbackHost(host) || allowed[normalizeHost(host)] }
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		host, _, err := net.SplitHostPort(r.Host)
-		if err != nil {
-			host = r.Host
-		}
-		ip := net.ParseIP(strings.Trim(host, "[]"))
-		if !strings.EqualFold(host, "localhost") && (ip == nil || !ip.IsLoopback()) {
+		if !hostOK(requestHost(r)) {
 			writeError(w, http.StatusForbidden, errors.New("invalid Host header"))
 			return
 		}
 		if origin := r.Header.Get("Origin"); origin != "" {
 			parsed, err := url.Parse(origin)
-			if err != nil {
-				writeError(w, http.StatusForbidden, errors.New("cross-origin requests are not allowed"))
-				return
-			}
-			originIP := net.ParseIP(parsed.Hostname())
-			if !strings.EqualFold(parsed.Hostname(), "localhost") && (originIP == nil || !originIP.IsLoopback()) {
+			if err != nil || !hostOK(parsed.Hostname()) {
 				writeError(w, http.StatusForbidden, errors.New("cross-origin requests are not allowed"))
 				return
 			}

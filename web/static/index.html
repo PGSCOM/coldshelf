@@ -43,7 +43,7 @@
 
         <div class="privacy-card">
           <span class="privacy-dot" aria-hidden="true"></span>
-          <div><strong>Local by design</strong><small>Loopback only · no telemetry</small></div>
+          <div><strong id="access-title">Local by design</strong><small id="access-note">Loopback only · no telemetry</small></div>
         </div>
       </aside>
 
@@ -55,7 +55,8 @@
             <input id="global-search" type="search" placeholder="Find any file across unplugged drives…" autocomplete="off" />
             <kbd>⌘ /</kbd>
           </label>
-          <button id="scan-button" class="button primary"><span aria-hidden="true">＋</span> Scan a drive</button>
+          <form id="signout-form" class="signout-form" method="post" action="/logout" hidden><button type="submit" class="text-button">Sign out</button></form>
+          <button id="scan-button" class="button primary" data-write><span aria-hidden="true">＋</span> Scan a drive</button>
         </header>
 
         <section id="view-dashboard" class="view active" aria-labelledby="dashboard-title">
@@ -123,7 +124,7 @@
         <section id="view-drive" class="view" aria-labelledby="drive-title">
           <div class="drive-detail-head">
             <div><button class="back-button" data-view="dashboard">← Library</button><p id="drive-id" class="eyebrow"></p><h1 id="drive-title">Drive</h1><p id="drive-meta" class="lede"></p></div>
-            <div class="hero-actions"><button id="rescan-drive" class="button primary">Rescan</button><a id="drive-label" class="button secondary" target="_blank" rel="noopener">Print QR label</a></div>
+            <div class="hero-actions"><button id="rescan-drive" class="button primary" data-write>Rescan</button><a id="drive-label" class="button secondary" target="_blank" rel="noopener">Print QR label</a></div>
           </div>
           <div class="drive-info-strip">
             <div><span>Physical location</span><strong id="drive-location">Not recorded</strong></div>
@@ -136,7 +137,7 @@
             <p><strong>Recent events</strong> <span id="events-status" class="events-status">None recorded yet</span></p>
             <p><strong>Last verification</strong> <span id="verify-status">Never verified</span></p>
             <p><strong>Policy</strong> <span id="policy-status">Loading…</span></p>
-            <form id="verify-form" class="verify-form" hidden>
+            <form id="verify-form" class="verify-form" hidden data-write>
               <label class="verify-mount"><span>Mounted at</span><input id="verify-mount" name="mount_path" required autocomplete="off" spellcheck="false" placeholder="/media/archive-01 or E:\" /></label>
               <button type="submit" class="button primary" id="verify-start">Verify drive</button>
               <button type="button" class="text-button" id="verify-restart" hidden>Start a new run</button>
@@ -145,7 +146,7 @@
             <button type="button" class="text-button verify-force" id="verify-force" hidden>Verify anyway: I am sure this mount is this drive</button>
             <div id="verify-progress" class="verify-progress" hidden>
               <div class="verify-progress-head"><span id="verify-progress-label">Starting…</span><strong id="verify-progress-count" aria-live="polite"></strong></div>
-              <div class="verify-progress-row"><div id="verify-progress-track" class="progress-track determinate" role="progressbar" aria-label="Verification progress" aria-valuemin="0" aria-valuemax="100"><span id="verify-progress-bar"></span></div><button type="button" class="text-button" id="verify-cancel">Stop</button></div>
+              <div class="verify-progress-row"><div id="verify-progress-track" class="progress-track determinate" role="progressbar" aria-label="Verification progress" aria-valuemin="0" aria-valuemax="100"><span id="verify-progress-bar"></span></div><button type="button" class="text-button" id="verify-cancel" data-write>Stop</button></div>
             </div>
             <div id="verify-problems" class="diff-list verify-problems" hidden></div>
           </div>
