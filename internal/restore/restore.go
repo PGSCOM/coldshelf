@@ -414,15 +414,27 @@ func (r *restorer) loop(ctx context.Context) (catalog.RestoreRun, error) {
 	r.progress.TotalFiles, r.progress.TotalBytes, _ = r.catalog.RestoreTotals(context.Background(), r.run.SnapshotID, r.run.Selection)
 	// ponytail: pages through every file of the snapshot and filters the
 	// selection here; per-prefix range queries if huge drives make it slow.
-	next := tapeorder.Pager(r.run.ReadOrder, r.mount, r.run.LastPath, r.selected, func(after string, limit int) ([]catalog.Entry, error) {
-		return r.catalog.RestoreEntries(context.Background(), r.run.SnapshotID, after, limit)
-	})
+	pager := tapeorder.NewPager(r.run.ReadOrder, r.mount, r.run.LastPath, r.progress.PriorFiles, r.selected, r.tick,
+		func(after string, limit int) ([]catalog.Entry, error) {
+			return r.catalog.RestoreEntries(context.Background(), r.run.SnapshotID, after, limit)
+		})
 	for {
-		page, err := next()
-		if err != nil {
+		page, err := pager.Next(ctx)
+		switch {
+		case err == nil:
+		case ctx.Err() != nil:
+			return r.finish("interrupted", ctx.Err())
+		case errors.Is(err, tapeorder.ErrOrderChanged):
+			return r.fail(err)
+		default:
 			return r.run, r.saveError(err)
 		}
 		if len(page) == 0 {
+			// Backstop: a tape-order run completes only if it dealt with
+			// every selected file of its sorted list.
+			if pager.Total >= 0 && r.progress.PriorFiles+r.progress.Files != pager.Total {
+				return r.fail(tapeorder.ErrOrderChanged)
+			}
 			return r.finish("complete", nil)
 		}
 		for _, entry := range page {
@@ -860,6 +872,15 @@ func stamp(run *catalog.RestoreRun) {
 
 // finish commits the last batch as complete, or as interrupted, keeping every
 // file processed so far.
+// fail commits the last batch and ends the run failed: it cannot be
+// resumed, so it never completes with files it did not restore.
+func (r *restorer) fail(cause error) (catalog.RestoreRun, error) {
+	if err := r.save("failed", cause.Error()); err != nil {
+		return r.run, err
+	}
+	return r.run, fmt.Errorf("restore failed: %w", cause)
+}
+
 func (r *restorer) finish(status string, cause error) (catalog.RestoreRun, error) {
 	failure := ""
 	if cause != nil {

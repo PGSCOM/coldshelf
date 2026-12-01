@@ -40,6 +40,15 @@ as long as the files' positions did not change, which holds for a tape that
 is mounted read-only and not rewritten between the interruption and the
 resume. The catalog snapshot itself never changes.
 
+If the positions did change, a resume could skip files, so it refuses
+instead: the last committed file must sit exactly where the run's committed
+file count says, and a tape run completes only after dealing with every file
+of its list. Otherwise the run ends `failed` ("tape order changed since the
+run started"); start a new run. An error reading an attribute (other than
+"no such attribute") never moves a file to the end: it interrupts the run,
+which you can resume once the mount reads cleanly. Ctrl-C and the run's
+heartbeat keep working while the order is being built.
+
 ## Recommended use
 
 1. Mount the tape read-only. With the LTFS reference implementation:

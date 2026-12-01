@@ -3,6 +3,7 @@
 package tapeorder_test
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -71,7 +72,9 @@ func TestSortByPartitionBlockThenPathWithUnplacedFilesLast(t *testing.T) {
 	place(t, filepath.Join(root, "g.bin"), "b", "not a number")
 	// h.bin has no attributes; a missing file has none either.
 	entries = append(entries, catalog.Entry{Path: "gone.bin"}, catalog.Entry{Path: "../outside"})
-	tapeorder.Sort(root, entries)
+	if err := tapeorder.Sort(root, entries); err != nil {
+		t.Fatal(err)
+	}
 	want := []string{"d.bin", "b/c.bin", "e.bin", "f.bin", "a.bin", "../outside", "g.bin", "gone.bin", "h.bin"}
 	if got := paths(entries); !slices.Equal(got, want) {
 		t.Fatalf("order = %v, want %v", got, want)
@@ -93,34 +96,66 @@ func TestPagerResumesAfterTheLastCommittedFileInTapeOrder(t *testing.T) {
 		}
 		return out, nil
 	}
-	drain := func(next func() ([]catalog.Entry, error)) ([]string, error) {
+	drain := func(p *tapeorder.Pager) ([]string, error) {
 		var got []string
 		for {
-			entries, err := next()
+			entries, err := p.Next(context.Background())
 			if err != nil || len(entries) == 0 {
 				return got, err
 			}
 			got = append(got, paths(entries)...)
 		}
 	}
-	all, err := drain(tapeorder.Pager(tapeorder.Tape, root, "", nil, page))
+	pager := func(order, last string, done int64, keep func(string) bool) *tapeorder.Pager {
+		return tapeorder.NewPager(order, root, last, done, keep, nil, page)
+	}
+	all, err := drain(pager(tapeorder.Tape, "", 0, nil))
 	if err != nil || !slices.Equal(all, []string{"e", "d", "c", "b", "a"}) {
 		t.Fatalf("full tape order: %v, %v", all, err)
 	}
-	rest, err := drain(tapeorder.Pager(tapeorder.Tape, root, "c", nil, page))
+	rest, err := drain(pager(tapeorder.Tape, "c", 3, nil))
 	if err != nil || !slices.Equal(rest, []string{"b", "a"}) {
 		t.Fatalf("resumed after c: %v, %v", rest, err)
 	}
-	kept, err := drain(tapeorder.Pager(tapeorder.Tape, root, "", func(p string) bool { return p != "d" }, page))
+	kept, err := drain(pager(tapeorder.Tape, "", 0, func(p string) bool { return p != "d" }))
 	if err != nil || !slices.Equal(kept, []string{"e", "c", "b", "a"}) {
 		t.Fatalf("selection: %v, %v", kept, err)
 	}
-	if _, err := drain(tapeorder.Pager(tapeorder.Tape, root, "zz", nil, page)); err == nil {
-		t.Fatal("a resume point outside the selection was accepted")
+	// The resume point must sit exactly after the committed file count:
+	// anything else means the order moved and files would be skipped.
+	for _, bad := range []struct {
+		last string
+		done int64
+	}{{"zz", 3}, {"c", 2}, {"c", 4}, {"", 1}} {
+		if _, err := drain(pager(tapeorder.Tape, bad.last, bad.done, nil)); !errors.Is(err, tapeorder.ErrOrderChanged) {
+			t.Fatalf("resume after %q with %d done: %v", bad.last, bad.done, err)
+		}
 	}
-	byPath, err := drain(tapeorder.Pager(tapeorder.Path, root, "b", nil, page))
+	byPath, err := drain(pager(tapeorder.Path, "b", 99, nil))
 	if err != nil || !slices.Equal(byPath, []string{"c", "d", "e"}) {
 		t.Fatalf("path order: %v, %v", byPath, err)
+	}
+	// The load honours cancellation and a failing heartbeat.
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := tapeorder.NewPager(tapeorder.Tape, root, "", 0, nil, nil, page).Next(cancelled); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled load: %v", err)
+	}
+	lost := errors.New("run taken over")
+	if _, err := tapeorder.NewPager(tapeorder.Tape, root, "", 0, nil, func() error { return lost }, page).Next(context.Background()); !errors.Is(err, lost) {
+		t.Fatalf("heartbeat failure: %v", err)
+	}
+}
+
+// A read error other than "no attribute" fails the sort instead of moving
+// the file to the unplaced tail.
+func TestSortFailsOnAnAttributeReadError(t *testing.T) {
+	t.Parallel()
+	root, entries := tree(t, "a", "b")
+	place(t, filepath.Join(root, "a"), "b", "1")
+	place(t, filepath.Join(root, "b"), "b", strings.Repeat("9", 200)) // too long: ERANGE
+	if err := tapeorder.Sort(root, entries); err == nil {
+		t.Fatal("an unreadable attribute was treated as no position")
 	}
 }
 

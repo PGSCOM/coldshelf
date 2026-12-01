@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/CAOShurong/coldshelf/internal/catalog"
+	"github.com/CAOShurong/coldshelf/internal/tapeorder"
 	"github.com/CAOShurong/coldshelf/internal/verify"
 	"golang.org/x/sys/unix"
 )
@@ -101,5 +102,43 @@ func TestTapeOrderVerifyReadsByPositionAndResumesLikeACleanRun(t *testing.T) {
 	}
 	if _, err := f.verify(t, verify.Options{Order: "sideways"}); !errors.Is(err, verify.ErrRefused) {
 		t.Fatalf("unknown order: %v", err)
+	}
+}
+
+// Regression: the last committed file loses its LTFS position between the
+// interruption and the resume (a remount, a mount without the attributes).
+// The rebuilt order moves it to the tail; continuing after it there would
+// skip every file in between and report the run complete.
+func TestTapeResumeRefusesAnOrderThatMoved(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	placeOnTape(t, f)
+	seedProblems(t, f)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	first, err := verify.Run(ctx, f.c, f.drive.ID, verify.Options{Mount: f.root, Order: "tape", BatchFiles: 1,
+		OnProgress: func(p verify.Progress) {
+			if p.Files == 3 {
+				cancel()
+			}
+		}})
+	if !errors.Is(err, context.Canceled) || first.LastPath != "b/d.txt" {
+		t.Fatalf("interruption: %v, %#v", err, first)
+	}
+	prefix := "user.ltfs."
+	if runtime.GOOS == "darwin" {
+		prefix = "ltfs."
+	}
+	for _, attr := range []string{"partition", "startblock"} {
+		if err := unix.Removexattr(f.path("b/d.txt"), prefix+attr); err != nil {
+			t.Fatal(err)
+		}
+	}
+	resumed, err := f.verify(t, verify.Options{Resume: true})
+	if !errors.Is(err, tapeorder.ErrOrderChanged) || resumed.Status != "failed" || resumed.FilesOK+resumed.Problems() != 3 {
+		t.Fatalf("resume after the order moved: %v, %#v", err, resumed)
+	}
+	if _, err := f.verify(t, verify.Options{Resume: true}); !errors.Is(err, verify.ErrRefused) {
+		t.Fatalf("a failed run was resumable: %v", err)
 	}
 }

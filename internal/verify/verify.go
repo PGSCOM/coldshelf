@@ -328,19 +328,31 @@ func LooksLikeDrive(ctx context.Context, c *catalog.Catalog, root *os.Root, snap
 }
 
 func (v *verifier) loop(ctx context.Context) (catalog.VerifyRun, error) {
-	next := tapeorder.Pager(v.run.ReadOrder, v.mount, v.run.LastPath, nil, func(after string, limit int) ([]catalog.Entry, error) {
-		return v.catalog.VerifyFiles(context.Background(), v.run.SnapshotID, after, limit)
-	})
+	pager := tapeorder.NewPager(v.run.ReadOrder, v.mount, v.run.LastPath, v.progress.PriorFiles, nil, v.tick,
+		func(after string, limit int) ([]catalog.Entry, error) {
+			return v.catalog.VerifyFiles(context.Background(), v.run.SnapshotID, after, limit)
+		})
 	// Totals only feed progress reports; a failed count leaves them at zero.
 	v.progress.TotalFiles, v.progress.TotalBytes, _ = v.catalog.VerifyTotals(context.Background(), v.run.SnapshotID)
 	for {
 		// The catalog read uses its own context: a cancellation is handled
 		// per file so that finished files are still committed.
-		page, err := next()
-		if err != nil {
+		page, err := pager.Next(ctx)
+		switch {
+		case err == nil:
+		case ctx.Err() != nil:
+			return v.finish("interrupted", ctx.Err())
+		case errors.Is(err, tapeorder.ErrOrderChanged):
+			return v.fail(err)
+		default:
 			return v.run, v.saveError(err)
 		}
 		if len(page) == 0 {
+			// Backstop: a tape-order run completes only if it dealt with
+			// every file of its sorted list.
+			if pager.Total >= 0 && v.progress.PriorFiles+v.progress.Files != pager.Total {
+				return v.fail(tapeorder.ErrOrderChanged)
+			}
 			return v.finish("complete", nil)
 		}
 		for _, entry := range page {
@@ -626,6 +638,15 @@ func stamp(run *catalog.VerifyRun) {
 	if run.Status == "complete" {
 		run.CompletedAt = run.UpdatedAt
 	}
+}
+
+// fail commits the last batch and ends the run failed: it cannot be
+// resumed, so it never completes with files it did not read.
+func (v *verifier) fail(cause error) (catalog.VerifyRun, error) {
+	if err := v.save("failed", cause.Error()); err != nil {
+		return v.run, err
+	}
+	return v.run, fmt.Errorf("verification failed: %w", cause)
 }
 
 // finish commits the last batch as complete, or as interrupted after a
