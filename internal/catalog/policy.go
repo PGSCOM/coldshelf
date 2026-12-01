@@ -51,6 +51,9 @@ type PolicyPatch struct {
 	VerifyEveryDays *int
 	PurchasedOn     *string
 	Retired         *bool
+	// ReplacedBy names the drive that holds the retired drive's contents;
+	// it is recorded in the retired event.
+	ReplacedBy *DriveRef
 }
 
 const policyColumns = `COALESCE(p.site,'onsite'), COALESCE(p.media_type,'hdd'), p.verify_every_days,
@@ -171,6 +174,9 @@ func (c *Catalog) SetDrivePolicy(ctx context.Context, driveID string, patch Poli
 			return fmt.Errorf("store drive policy: %w", err)
 		}
 		switch {
+		case policy.Retired() && !wasRetired && patch.ReplacedBy != nil:
+			return insertDriveEvent(ctx, tx, driveID, EventRetired, "Retired: replaced by "+patch.ReplacedBy.Name+"; no longer counts as a copy",
+				map[string]any{"replaced_by": patch.ReplacedBy.ID, "replaced_by_name": patch.ReplacedBy.Name})
 		case policy.Retired() && !wasRetired:
 			return insertDriveEvent(ctx, tx, driveID, EventRetired, "Retired: no longer counts as a copy", nil)
 		case wasRetired && !policy.Retired():
