@@ -1,0 +1,60 @@
+{
+  "json_format_version": [
+    1,
+    0
+  ],
+  "smartctl": {
+    "version": [
+      7,
+      4
+    ],
+    "argv": [
+      "smartctl",
+      "--json",
+      "-a",
+      "-d",
+      "sat",
+      "/dev/sdb"
+    ],
+    "exit_status": 4,
+    "messages": [
+      {
+        "string": "Read SMART Data failed: scsi error badly formed scsi parameters",
+        "severity": "error"
+      }
+    ]
+  },
+  "device": {
+    "name": "/dev/sdb",
+    "info_name": "/dev/sdb [SAT]",
+    "type": "sat",
+    "protocol": "ATA"
+  },
+  "model_family": "Western Digital Ultrastar DC HC550",
+  "model_name": "WDC WUH721818ALE6L4",
+  "serial_number": "3GHXXXXX",
+  "wwn": {
+    "naa": 5,
+    "oui": 3274,
+    "id": 41234567890
+  },
+  "firmware_version": "PAGAW3HB",
+  "user_capacity": {
+    "blocks": 35156656128,
+    "bytes": 18000207937536
+  },
+  "smart_support": {
+    "available": true,
+    "enabled": true
+  },
+  "smart_status": {
+    "passed": true
+  },
+  "power_on_time": {
+    "hours": 30000
+  },
+  "power_cycle_count": 412,
+  "temperature": {
+    "current": 36
+  }
+}

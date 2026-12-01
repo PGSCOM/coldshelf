@@ -31,6 +31,7 @@ ColdShelf is one executable with an embedded local web interface. There is no se
 - **Merge catalogs from another computer.** Import every complete snapshot while preserving stable drive IDs, with a [dry-run and explicit conflict policy](docs/CATALOG_IMPORT.md).
 - **Catch silent corruption.** `coldshelf verify` re-reads a drive against its full SHA-256 reference and reports corrupt, modified, missing and unreadable files, without ever writing to the drive. See [VERIFY.md](docs/VERIFY.md).
 - **Know which disk is plugged in.** Scans and verifications record the drive's physical identity (WWN, serial, filesystem UUID, volume serial) and refuse a mount that is another drive. See [IDENTITY.md](docs/IDENTITY.md).
+- **Watch the disk's health.** `coldshelf smart` stores the drive's SMART data (via smartctl) and flags failing self-assessments, bad sectors and rising cable errors; `coldshelf events` lists the drive's scans, verifications and SMART reads. SMART is an indicator, not a guarantee. See [SMART.md](docs/SMART.md).
 - **Keep read errors, not just a count.** Every path that could not be read during a scan is stored with the failing operation (`coldshelf errors`).
 - **Check a drive without ColdShelf.** `coldshelf manifest` writes a drive's hashes as a `sha256sum -c` manifest. See [MANIFEST.md](docs/MANIFEST.md).
 - **Back up the catalog itself.** `coldshelf backup` writes a verified, consistent copy of the live catalog. See [RECOVERY.md](docs/RECOVERY.md).
@@ -100,6 +101,9 @@ coldshelf drives [--json]
 coldshelf diff DRIVE --from SNAPSHOT --to SNAPSHOT [--json]
 coldshelf errors DRIVE [--snapshot N] [--limit N] [--json]
 coldshelf identity DRIVE [--path MOUNT [--adopt [--yes]]] [--json]
+coldshelf smart DRIVE (--device /dev/sdX [--type sat|auto] | --from-json FILE|-) [--force-identity] [--json]
+coldshelf smart DRIVE --history [--limit N] [--json]
+coldshelf events DRIVE [--limit N] [--json]
 coldshelf label DRIVE [--out label.svg]
 coldshelf export [--format json|csv] [--out FILE]
 coldshelf manifest DRIVE [--snapshot ID] [--out FILE] [--allow-unhashed]

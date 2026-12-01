@@ -15,10 +15,10 @@ import (
 // import-catalog copies only upstream tables: fork tables of the SOURCE
 // catalog (scan errors, verification history, drive identities) are not copied,
 // because imported snapshots are renumbered and their evidence belongs to the
-// catalog that observed it.
+// catalog that observed it. The same holds for SMART reports and drive events.
 const (
 	preservationVersionKey    = "preservation_schema_version"
-	preservationSchemaVersion = 3
+	preservationSchemaVersion = 4
 )
 
 var preservationSchemaStatements = []string{
@@ -86,6 +86,32 @@ var preservationSchemaStatements = []string{
 			purchased_on TEXT,
 			retired_at INTEGER
 		)`,
+	// Version 4: a drive's history of events (scans, verifications, SMART
+	// reads, ...) and its SMART reports. detail is a JSON object whose
+	// "summary" is a one-line human description. raw_json keeps smartctl's
+	// whole output; NULL columns mean "not reported".
+	`CREATE TABLE IF NOT EXISTS drive_events (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			drive_id TEXT NOT NULL REFERENCES drives(id) ON DELETE CASCADE,
+			kind TEXT NOT NULL CHECK (kind IN ('connected','scanned','verified','smart','restored','retired','note')),
+			at INTEGER NOT NULL,
+			detail TEXT NOT NULL DEFAULT '{}'
+		)`,
+	`CREATE INDEX IF NOT EXISTS idx_drive_events_drive ON drive_events(drive_id, id DESC)`,
+	`CREATE TABLE IF NOT EXISTS smart_reports (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			drive_id TEXT NOT NULL REFERENCES drives(id) ON DELETE CASCADE,
+			captured_at INTEGER NOT NULL,
+			passed INTEGER,
+			power_on_hours INTEGER,
+			reallocated INTEGER,
+			pending INTEGER,
+			offline_uncorrectable INTEGER,
+			udma_crc_errors INTEGER,
+			temperature_c INTEGER,
+			raw_json TEXT NOT NULL
+		)`,
+	`CREATE INDEX IF NOT EXISTS idx_smart_reports_drive ON smart_reports(drive_id, id DESC)`,
 }
 
 // migratePreservationTx creates the fork tables after the upstream migration.

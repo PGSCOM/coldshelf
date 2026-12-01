@@ -1,0 +1,41 @@
+{
+  "json_format_version": [
+    1,
+    0
+  ],
+  "smartctl": {
+    "version": [
+      7,
+      4
+    ],
+    "argv": [
+      "smartctl",
+      "--json",
+      "-a",
+      "/dev/sdc"
+    ],
+    "messages": [
+      {
+        "string": "Device does not support SMART",
+        "severity": "information"
+      }
+    ],
+    "exit_status": 4
+  },
+  "device": {
+    "name": "/dev/sdc",
+    "info_name": "/dev/sdc",
+    "type": "scsi",
+    "protocol": "SCSI"
+  },
+  "scsi_vendor": "JMicron",
+  "scsi_product": "Tech",
+  "scsi_model_name": "JMicron Tech",
+  "user_capacity": {
+    "blocks": 7814037168,
+    "bytes": 4000787030016
+  },
+  "smart_support": {
+    "available": false
+  }
+}

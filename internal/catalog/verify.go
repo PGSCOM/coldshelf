@@ -136,7 +136,17 @@ func (c *Catalog) StartVerifyRun(ctx context.Context, driveID string, snapshotID
 		now := time.Now().Unix()
 		oldest, newest := staleBounds(now)
 		// Writing first takes the write lock, so the check below cannot race
-		// with another process starting a run.
+		// with another process starting a run. Each abandoned run gets its
+		// "interrupted" event, like a run that stopped by itself.
+		if _, err := tx.ExecContext(ctx, `INSERT INTO drive_events(drive_id, kind, at, detail)
+			SELECT drive_id, 'verified', ?, json_object('summary', 'Verification '||id||' interrupted: '||
+				CASE WHEN failure='' THEN ? ELSE failure END, 'run_id', id, 'snapshot_id', snapshot_id, 'status', 'interrupted',
+				'files_ok', files_ok, 'problems', files_corrupt+files_modified+files_missing+files_unreadable,
+				'unhashed', files_unhashed, 'failure', CASE WHEN failure='' THEN ? ELSE failure END)
+			FROM verify_runs WHERE drive_id=? AND status='running' AND `+staleHeartbeat+` ORDER BY id`,
+			now, abandonedFailure, abandonedFailure, driveID, oldest, newest); err != nil {
+			return fmt.Errorf("record abandoned verification: %w", err)
+		}
 		if _, err := tx.ExecContext(ctx, `UPDATE verify_runs SET status='interrupted', updated_at=?,
 			failure=CASE WHEN failure='' THEN ? ELSE failure END
 			WHERE drive_id=? AND status='running' AND `+staleHeartbeat, now, abandonedFailure, driveID, oldest, newest); err != nil {
@@ -281,6 +291,14 @@ func (c *Catalog) SaveVerifyProgress(ctx context.Context, since time.Time, run V
 		if changed, err := updated.RowsAffected(); err != nil || changed != 1 {
 			return fmt.Errorf("%w (run %d)", ErrVerifyRunNotRunning, run.ID)
 		}
+		if run.Status != "running" {
+			if err := insertDriveEvent(ctx, tx, run.DriveID, EventVerified, verifyEventSummary(run), map[string]any{
+				"run_id": run.ID, "snapshot_id": run.SnapshotID, "status": run.Status, "files_ok": run.FilesOK,
+				"problems": run.Problems(), "unhashed": run.FilesUnhashed, "failure": run.Failure,
+			}); err != nil {
+				return err
+			}
+		}
 		if len(results) == 0 {
 			return nil
 		}
@@ -299,6 +317,13 @@ func (c *Catalog) SaveVerifyProgress(ctx context.Context, since time.Time, run V
 		}
 		return nil
 	})
+}
+
+func verifyEventSummary(run VerifyRun) string {
+	if run.Status == "complete" {
+		return fmt.Sprintf("Verification %d complete: %d OK, %d problems, %d unhashed", run.ID, run.FilesOK, run.Problems(), run.FilesUnhashed)
+	}
+	return fmt.Sprintf("Verification %d %s: %s", run.ID, run.Status, run.Failure)
 }
 
 // VerifyFiles pages the reference snapshot's files in BINARY path order after

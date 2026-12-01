@@ -1,0 +1,41 @@
+{
+  "json_format_version": [
+    1,
+    0
+  ],
+  "smartctl": {
+    "version": [
+      7,
+      4
+    ],
+    "argv": [
+      "smartctl",
+      "--json",
+      "-a",
+      "-d",
+      "sat",
+      "/dev/sdc"
+    ],
+    "messages": [
+      {
+        "string": "Read Device Identity failed: scsi error unsupported field in scsi command",
+        "severity": "error"
+      },
+      {
+        "string": "A mandatory SMART command failed: exiting. To continue, add one or more '-T permissive' options.",
+        "severity": "error"
+      }
+    ],
+    "exit_status": 2
+  },
+  "device": {
+    "name": "/dev/sdc",
+    "info_name": "/dev/sdc [SAT]",
+    "type": "sat",
+    "protocol": "ATA"
+  },
+  "user_capacity": {
+    "blocks": 7814037168,
+    "bytes": 4000787030016
+  }
+}

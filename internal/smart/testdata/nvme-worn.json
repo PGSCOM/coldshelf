@@ -1,0 +1,52 @@
+{
+  "json_format_version": [
+    1,
+    0
+  ],
+  "smartctl": {
+    "version": [
+      7,
+      4
+    ],
+    "argv": [
+      "smartctl",
+      "--json",
+      "-a",
+      "-d",
+      "sntjmicron",
+      "/dev/sdd"
+    ],
+    "exit_status": 0
+  },
+  "device": {
+    "name": "/dev/sdd",
+    "info_name": "/dev/sdd [JMicron NVMe]",
+    "type": "sntjmicron",
+    "protocol": "NVMe"
+  },
+  "model_name": "Samsung SSD 970 EVO Plus 2TB",
+  "serial_number": "S4J4NX0R123456",
+  "smart_status": {
+    "passed": true,
+    "nvme": {
+      "value": 0
+    }
+  },
+  "nvme_smart_health_information_log": {
+    "critical_warning": 4,
+    "temperature": 41,
+    "available_spare": 3,
+    "available_spare_threshold": 10,
+    "percentage_used": 104,
+    "data_units_read": 123456789,
+    "power_on_hours": 21000,
+    "media_errors": 12,
+    "num_err_log_entries": 40
+  },
+  "power_on_time": {
+    "hours": 21000
+  },
+  "temperature": {
+    "current": 41
+  }
+}

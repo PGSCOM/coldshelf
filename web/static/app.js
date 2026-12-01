@@ -206,7 +206,7 @@ async function openDrive(id, path = "") {
   $("#drive-label").href = `/api/drives/${encodeURIComponent(id)}/label.svg`;
   $("#history-panel").classList.add("hidden");
   showView("drive");
-  await Promise.all([loadEntries(path), loadSnapshots(), loadVerification(), loadIdentity()]);
+  await Promise.all([loadEntries(path), loadSnapshots(), loadVerification(), loadIdentity(), loadHealth()]);
 }
 
 async function loadVerification() {
@@ -262,6 +262,55 @@ function identitySummary(report) {
     parts.push(`Conflict: ${shared.length} shared with ${names.join(", ")}, not used to identify`);
   }
   return parts.join(" · ");
+}
+
+// The latest SMART report and the last few drive events (scans,
+// verifications, SMART reads), both read-only.
+async function loadHealth() {
+  const drive = state.selectedDrive;
+  const smart = $("#smart-status");
+  const events = $("#events-status");
+  smart.classList.remove("smart-warning");
+  smart.textContent = events.textContent = "Loading…";
+  try {
+    const [reports, recent] = await Promise.all([
+      api(`/api/drives/${encodeURIComponent(drive.id)}/smart?limit=50`),
+      api(`/api/drives/${encodeURIComponent(drive.id)}/events?limit=4`),
+    ]);
+    if (state.selectedDrive !== drive) return;
+    smart.textContent = smartSummary(reports);
+    smart.classList.toggle("smart-warning", Boolean(reports.find((report) => report.available)?.warnings.length));
+    events.textContent = eventsSummary(recent);
+  } catch (error) {
+    smart.textContent = events.textContent = `Could not load drive health: ${error.message}`;
+  }
+}
+
+// SMART is shown as an indicator only: a clean report never reads as proof.
+// reports are newest first; the latest one with data is summarized, so a
+// later read through a connection without SMART never hides its warnings.
+function smartSummary(reports) {
+  const [latest] = reports;
+  if (!latest) return "Never read · coldshelf smart DRIVE --device /dev/sdX stores a report";
+  const data = reports.find((report) => report.available);
+  const unavailable = `${formatDate(latest.captured_at)} not available through this connection; try --type sat`;
+  if (!data) return `Latest read ${unavailable}`;
+  const parts = [formatDate(data.captured_at)];
+  if (data.warnings.length) parts.push(...data.warnings);
+  else {
+    parts.push("no warnings");
+    if (data.power_on_hours != null) parts.push(`${formatCount(data.power_on_hours)} h on`);
+    if (data.temperature_c != null) parts.push(`${data.temperature_c} °C`);
+    parts.push("an indicator, not a guarantee");
+  }
+  if (data !== latest) parts.push(`latest read ${unavailable}`);
+  return parts.join(" · ");
+}
+
+// One event per line, newest first.
+function eventsSummary(events) {
+  if (!events.length) return "None recorded yet";
+  return events.map((event) => `${formatDate(event.at)} · ${event.summary || event.kind}`).join("\n");
 }
 
 function problemCount(run) {
@@ -432,7 +481,7 @@ async function pollVerifyJob(id, drive) {
     }
     state.verifyJob = null;
     showToast(verifyJobMessage(job));
-    await loadVerification();
+    await Promise.all([loadVerification(), loadHealth()]);
     if (job.status !== "complete" && !job.cancel_requested && state.selectedDrive === drive) showVerifyMessage(verifyJobMessage(job));
   } catch (error) { showToast(`Lost verification status: ${error.message}`); }
 }

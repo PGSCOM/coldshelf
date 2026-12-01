@@ -142,6 +142,13 @@ func (w *SnapshotWriter) Complete() (Snapshot, error) {
 		w.abortLocked(err)
 		return Snapshot{}, fmt.Errorf("update drive snapshot: %w", err)
 	}
+	if err := insertDriveEvent(w.ctx, w.tx, w.driveID, EventScanned,
+		fmt.Sprintf("Snapshot %d complete: %d files, %d read errors", w.snapshotID, w.fileCount, w.errorCount),
+		map[string]any{"snapshot_id": w.snapshotID, "status": "complete", "hash_mode": w.hashMode,
+			"files": w.fileCount, "bytes": w.totalBytes, "errors": w.errorCount}); err != nil {
+		w.abortLocked(err)
+		return Snapshot{}, err
+	}
 	if err := w.tx.Commit(); err != nil {
 		w.abortLocked(err)
 		return Snapshot{}, fmt.Errorf("commit snapshot: %w", err)
@@ -164,10 +171,18 @@ func (w *SnapshotWriter) Fail(cause error) error {
 // its read errors in a short separate transaction: inside the snapshot
 // transaction they would vanish with the rollback, and the errors of a failed
 // scan (an unplugged drive) are the ones the user most needs. Storing them is
-// best effort and never masks the original failure. The caller holds w.mu.
+// best effort and never masks the original failure, like the "scanned" event
+// that records the failure in the drive's history. The caller holds w.mu.
 func (w *SnapshotWriter) abortLocked(cause error) error {
 	_ = w.tx.Rollback()
 	err := w.catalog.markSnapshotFailed(context.Background(), w.snapshotID, cause)
+	failure := "scan failed"
+	if cause != nil {
+		failure = cause.Error()
+	}
+	_ = w.catalog.RecordDriveEvent(context.Background(), w.driveID, EventScanned,
+		fmt.Sprintf("Snapshot %d failed: %s", w.snapshotID, failure),
+		map[string]any{"snapshot_id": w.snapshotID, "status": "failed", "failure": failure, "errors": w.errorCount})
 	if w.errorCount > 0 {
 		_ = w.catalog.inTx(context.Background(), "scan error record", func(ctx context.Context, tx *sql.Tx) error {
 			if _, err := tx.ExecContext(ctx, `UPDATE snapshots SET error_count=? WHERE id=?`, w.errorCount, w.snapshotID); err != nil {
