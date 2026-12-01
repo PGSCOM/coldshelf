@@ -161,8 +161,8 @@ func TestOpenForkCatalogWhileScanHoldsWriteLock(t *testing.T) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "catalog.db")
 	scanner := openCatalog(t, path)
-	if got := metadataValue(t, path, "preservation_schema_version"); got != "6" {
-		t.Fatalf("preservation_schema_version = %q, want 6", got)
+	if got := metadataValue(t, path, "preservation_schema_version"); got != "7" {
+		t.Fatalf("preservation_schema_version = %q, want 7", got)
 	}
 	drive, err := scanner.CreateDrive(ctx, catalog.NewDrive{Name: "Busy fork"})
 	if err != nil {
@@ -243,8 +243,8 @@ func TestOpenUpstreamVersionTwoCatalogAddsForkTables(t *testing.T) {
 	if got := metadataValue(t, path, "schema_version"); got != "2" {
 		t.Fatalf("schema_version = %q, want upstream 2 untouched", got)
 	}
-	if got := metadataValue(t, path, "preservation_schema_version"); got != "6" {
-		t.Fatalf("preservation_schema_version = %q, want 6", got)
+	if got := metadataValue(t, path, "preservation_schema_version"); got != "7" {
+		t.Fatalf("preservation_schema_version = %q, want 7", got)
 	}
 	drives, err := db.ListDrives(ctx)
 	if err != nil || len(drives) != 1 || drives[0].Name != "Upstream" || drives[0].FileCount != 1 {
@@ -376,8 +376,8 @@ func TestImportMigratesUpstreamTargetInsideItsTransaction(t *testing.T) {
 	if _, err := target.ImportCatalog(ctx, sourcePath, catalog.ImportCatalogOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	if got := metadataValue(t, targetPath, "preservation_schema_version"); got != "6" {
-		t.Fatalf("preservation_schema_version = %q, want 6 after import", got)
+	if got := metadataValue(t, targetPath, "preservation_schema_version"); got != "7" {
+		t.Fatalf("preservation_schema_version = %q, want 7 after import", got)
 	}
 	if got := metadataValue(t, targetPath, "schema_version"); got != "2" {
 		t.Fatalf("schema_version = %q, want 2", got)

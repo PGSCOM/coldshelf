@@ -44,9 +44,8 @@ func (s *Server) listJobs(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, s.jobs.List())
 }
 
-// cancelJob asks a scan or verification to stop: a scan ends failed and
-// never replaces the drive's latest snapshot; a verification ends
-// interrupted and can be resumed.
+// cancelJob asks a scan or verification to stop: both end interrupted and
+// can be resumed; a stopped scan never replaces the drive's latest snapshot.
 func (s *Server) cancelJob(w http.ResponseWriter, r *http.Request) {
 	job, err := s.jobs.Cancel(r.PathValue("id"))
 	switch {

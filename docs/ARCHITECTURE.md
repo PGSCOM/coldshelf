@@ -16,11 +16,20 @@ ColdShelf is a Go executable with three boundaries: a read-only filesystem scann
 | `internal/server` | loopback HTTP API, cancellable scan and verify jobs, security headers, static delivery |
 | `web/static` | dependency-free HTML, CSS, and JavaScript interface |
 
-## Snapshot transaction
+## Snapshot batches
 
-A scan first creates a `scanning` row in `snapshots`. Entries stream into a single SQLite transaction through a prepared statement; the scanner does not keep a drive's full file list in memory. The transaction updates both the completed snapshot and `drives.latest_snapshot_id`, then commits once.
+A scan first creates a `scanning` row in `snapshots` and a `scan_runs` row (its
+options, owner and heartbeat). Entries are buffered and committed in short
+transactions of at most 2,000 entries or 2 seconds, so the write lock is never
+held while the drive is read and the scanner does not keep a drive's full file
+list in memory. The last batch, the `complete` status and
+`drives.latest_snapshot_id` commit together.
 
-Readers continue to see the previous complete snapshot while the new transaction is open because the database uses WAL mode. If scanning or insertion fails, ColdShelf rolls the entry transaction back and marks the snapshot failed. A failed snapshot never becomes the drive's latest view.
+Readers see only complete snapshots, so a running or interrupted scan is
+invisible. Ctrl-C or a cancelled job leaves the scan interrupted and resumable
+with `scan --resume`; a lost root or another error marks it failed and drops its
+partial entries. A failed or interrupted snapshot never becomes the drive's
+latest view. See [SCANNING.md](SCANNING.md).
 
 ## Schema
 
@@ -41,9 +50,8 @@ and the drive keeps its previous complete snapshot. Isolated errors under an
 intact root are counted and the scan completes.
 
 Each error is stored per path with the failing operation (`walk`, `stat`,
-`hash`) in `scan_errors`: inside the snapshot transaction when the scan
-completes, and in a short transaction after the rollback when it fails, so the
-errors of a failed scan survive. An empty `hash` therefore means "not hashed";
+`hash`) in `scan_errors`, with the batch it belongs to, so the errors of a
+failed or interrupted scan survive. An empty `hash` therefore means "not hashed";
 a failed hash has a `scan_errors` row.
 
 ## Preservation tables
@@ -52,7 +60,7 @@ Tables added by the preservation work are versioned under their own metadata
 key, `preservation_schema_version`, and never alter upstream tables or bump
 `schema_version`. A catalog therefore stays readable by an upstream binary.
 Opening a catalog whose schemas are current needs no write lock, so readers
-keep working while a scan holds its write transaction.
+keep working while another process writes.
 
 - `scan_errors(snapshot_id, path, op, message)` (version 1).
 - `verify_runs` and `verify_results` (version 2): one row per verification run
@@ -68,6 +76,9 @@ keep working while a scan holds its write transaction.
 - `projects` and `project_roots` (version 6): projects independent of drives
   and the folders (`drive_id`, catalog-relative `path`, `''` = whole drive,
   `role`) that hold them. See [PROJECTS.md](PROJECTS.md).
+- `scan_runs` (version 7): the state of a batched, resumable scan (status,
+  options a resume must repeat, owner token, heartbeat). See
+  [SCANNING.md](SCANNING.md).
 
 `import-catalog` does not copy the source catalog's preservation tables.
 
@@ -123,4 +134,4 @@ no target or temporary catalog file is created.
 
 The server accepts only loopback listen addresses. Every request also passes Host and Origin checks. The browser interface uses same-origin JSON requests, and content is served from `go:embed` with a restrictive Content Security Policy.
 
-Scan requests are asynchronous. The in-memory job registry exposes progress for the lifetime of the process; durable outcomes live in the snapshot table. Restarting during a job leaves no partially visible file tree.
+Scan requests are asynchronous. The in-memory job registry exposes progress for the lifetime of the process; durable outcomes live in the snapshot table. Restarting during a job leaves no partially visible file tree: the scan stays interrupted and resumable.

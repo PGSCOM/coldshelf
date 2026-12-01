@@ -3,8 +3,8 @@ package server_test
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -244,16 +244,17 @@ func TestVerificationRefusedWhileAnotherProcessVerifies(t *testing.T) {
 	}
 }
 
-func TestCancelledScanFailsAndKeepsTheLatestSnapshot(t *testing.T) {
+func TestCancelledScanIsInterruptedAndResumes(t *testing.T) {
 	t.Parallel()
 	f := newJobFixture(t)
+	scan := map[string]any{"drive_id": f.drive.ID, "path": f.root, "hash_mode": "full", "max_rate": "1Ki"}
 	var job jobView
-	code, body := f.do(http.MethodPost, "/api/scans", map[string]any{"drive_id": f.drive.ID, "path": f.root, "hash_mode": "full", "max_rate": "1Ki"}, &job)
-	if code != http.StatusAccepted || job.Kind != "scan" {
+	code, body := f.do(http.MethodPost, "/api/scans", scan, &job)
+	if code != http.StatusAccepted || job.Kind != "scan" || job.SnapshotID == 0 {
 		t.Fatalf("scan: %d %s", code, body)
 	}
-	// One heavy job at a time: no verification while the scan holds the
-	// catalog, and no second scan.
+	// One heavy job at a time: no verification while the scan runs, and no
+	// second scan.
 	if _, code, body := f.startVerify(map[string]any{"mount_path": f.root}); code != http.StatusConflict {
 		t.Fatalf("verify during a scan: %d %s", code, body)
 	}
@@ -264,22 +265,33 @@ func TestCancelledScanFailsAndKeepsTheLatestSnapshot(t *testing.T) {
 		t.Fatalf("cancel: %d %s", code, body)
 	}
 	stopped := f.wait(job.ID)
-	if stopped.Status != "failed" || !strings.Contains(stopped.Error, "cancelled") {
+	if stopped.Status != "interrupted" || !strings.Contains(stopped.Error, "resume") {
 		t.Fatalf("cancelled scan: %#v", stopped)
 	}
-	drive, err := f.db.GetDrive(context.Background(), f.drive.ID)
+	ctx := context.Background()
+	drive, err := f.db.GetDrive(ctx, f.drive.ID)
 	if err != nil || drive.LatestSnapshotID == nil || *drive.LatestSnapshotID != *f.drive.LatestSnapshotID {
 		t.Fatalf("a cancelled scan replaced the latest snapshot: %#v, %v", drive, err)
 	}
-	snapshots, err := f.db.ListSnapshots(context.Background(), f.drive.ID)
-	if err != nil || len(snapshots) > 2 {
-		t.Fatalf("snapshots: %#v, %v", snapshots, err)
+	if snapshot, err := f.db.GetSnapshot(ctx, job.SnapshotID); err != nil || snapshot.Status != "scanning" {
+		t.Fatalf("cancelled snapshot: %#v, %v", snapshot, err)
 	}
-	// The cancel may land before the snapshot is created; if it was, it failed.
-	for _, snapshot := range snapshots {
-		if snapshot.ID != *f.drive.LatestSnapshotID && snapshot.Status != "failed" {
-			t.Fatalf("cancelled snapshot is %s", snapshot.Status)
-		}
+	// Resuming needs the options the scan started with.
+	if code, body := f.do(http.MethodPost, "/api/scans", map[string]any{"drive_id": f.drive.ID, "path": f.root, "hash_mode": "quick", "resume": true}, nil); code != http.StatusBadRequest || !strings.Contains(body, "different options") {
+		t.Fatalf("resume with other options: %d %s", code, body)
+	}
+	if code, body := f.do(http.MethodPost, "/api/scans", map[string]any{"path": f.root, "resume": true}, nil); code != http.StatusBadRequest || !strings.Contains(body, "drive_id") {
+		t.Fatalf("resume without a drive: %d %s", code, body)
+	}
+	var resumed jobView
+	if code, body := f.do(http.MethodPost, "/api/scans", map[string]any{"drive_id": f.drive.ID, "path": f.root, "hash_mode": "full", "resume": true}, &resumed); code != http.StatusAccepted || resumed.SnapshotID != job.SnapshotID {
+		t.Fatalf("resume: %d %s", code, body)
+	}
+	if done := f.wait(resumed.ID); done.Status != "complete" {
+		t.Fatalf("resumed scan: %#v", done)
+	}
+	if drive, err := f.db.GetDrive(ctx, f.drive.ID); err != nil || *drive.LatestSnapshotID != job.SnapshotID || drive.FileCount != f.drive.FileCount {
+		t.Fatalf("resumed scan did not become the latest: %#v, %v", drive, err)
 	}
 	// With the scan gone, verification is allowed again.
 	if again, code, body := f.startVerify(map[string]any{"mount_path": f.root}); code != http.StatusAccepted || f.wait(again.ID).Status != "complete" {
@@ -325,24 +337,8 @@ func TestVerificationStoppedWhileTheCatalogIsLocked(t *testing.T) {
 	if code != http.StatusAccepted {
 		t.Fatalf("start: %d %s", code, body)
 	}
-	// A CLI scan in another process takes the catalog's write lock.
-	other, err := catalog.Open(f.path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer other.Close()
-	holder, err := other.StartSnapshot(context.Background(), f.drive.ID, f.root, "none")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := holder.Add(catalog.Entry{Path: "held", Name: "held", Kind: "file"}); err != nil {
-		t.Fatal(err)
-	}
-	defer holder.Fail(errors.New("released"))
-	// Starting is a conflict, not a bad request.
-	if _, code, body := f.startVerify(map[string]any{"mount_path": f.root}); code != http.StatusConflict {
-		t.Fatalf("verify while the catalog is locked: %d %s", code, body)
-	}
+	// A writer in another process takes the catalog's write lock.
+	holdWriteLock(t, f.path)
 	// Stop cannot record the interruption, yet the job is reported
 	// interrupted and says how long the run stays locked.
 	if code, body := f.do(http.MethodPost, "/api/jobs/"+job.ID+"/cancel", nil, nil); code != http.StatusAccepted {
@@ -352,4 +348,33 @@ func TestVerificationStoppedWhileTheCatalogIsLocked(t *testing.T) {
 	if stopped.Status != "interrupted" || !strings.Contains(stopped.Error, "could not be released") {
 		t.Fatalf("cancel under a locked catalog: %#v", stopped)
 	}
+}
+
+// holdWriteLock takes the catalog's write lock in another connection, as a
+// writer in another process does, until release is called.
+func holdWriteLock(t *testing.T, path string) (release func()) {
+	t.Helper()
+	ctx := context.Background()
+	raw, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := raw.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+		t.Fatal(err)
+	}
+	released := false
+	release = func() {
+		if !released {
+			released = true
+			conn.ExecContext(ctx, "ROLLBACK")
+			conn.Close()
+			raw.Close()
+		}
+	}
+	t.Cleanup(release)
+	return release
 }

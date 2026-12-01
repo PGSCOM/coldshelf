@@ -146,7 +146,8 @@ func printUsage(w io.Writer) {
 
 Usage:
   coldshelf serve [--db PATH] [--listen 127.0.0.1:4877] [--open]
-  coldshelf scan PATH [--name NAME] [--drive ID] [--hash none|quick|full] [--max-rate RATE] [--force-identity]
+  coldshelf scan PATH [--name NAME] [--drive ID] [--hash none|quick|full] [--exclude GLOB]... [--max-rate RATE] [--force-identity] [--json]
+  coldshelf scan PATH --drive ID --resume [same --hash and --exclude as the interrupted scan]
   coldshelf verify DRIVE --path MOUNT [--resume] [--max-rate RATE] [--allow-unhashed] [--force-identity] [--json]
   coldshelf restore DRIVE --path MOUNT --dest DIR [--prefix P]... [--files-from FILE] [--resume] [--allow-unhashed] [--max-rate RATE] [--force-identity] [--json]
   coldshelf restore --project NAME --drive DRIVE --path MOUNT --dest DIR [--resume] [...same flags]
@@ -184,7 +185,8 @@ See docs/VERIFY.md. restore uses the same exit statuses; it never replaces or
 changes an existing file. See docs/RESTORE.md. migrate check exits 0 only
 when every file of OLD is on NEW with the same SHA-256; see docs/MIGRATION.md.
 auto is for a box that runs when a drive is plugged in; it never mounts
-anything. See docs/AUTOMATION.md.`)
+anything. See docs/AUTOMATION.md. A scan stopped with Ctrl-C (or killed) keeps
+what it read and continues with --resume. See docs/SCANNING.md.`)
 }
 
 type serveOptions struct {
@@ -248,14 +250,18 @@ func scanCommand(args []string, stdout, stderr io.Writer) error {
 	hashMode := flags.String("hash", "none", "none, quick, or full")
 	jsonOutput := flags.Bool("json", false, "print machine-readable JSON")
 	forceIdentity := flags.Bool("force-identity", false, "scan even if the mount's physical identity belongs to another drive")
+	resume := flags.Bool("resume", false, "continue the drive's interrupted scan (needs --drive and the same path, --hash and --exclude)")
 	var excludes stringListFlag
 	flags.Var(&excludes, "exclude", "glob to exclude; repeatable")
 	maxRate := rateFlag(flags, "limit hashing reads to this many bytes per second, such as 50M or 1G")
-	if err := flags.Parse(interspersed(args, "json", "force-identity")); err != nil {
+	if err := flags.Parse(interspersed(args, "json", "force-identity", "resume")); err != nil {
 		return err
 	}
 	if flags.NArg() != 1 {
 		return errors.New("scan requires exactly one mounted directory path")
+	}
+	if *resume && *driveRef == "" {
+		return errors.New("--resume needs --drive: name the drive whose interrupted scan to continue")
 	}
 	mode := scanner.HashMode(*hashMode)
 	if mode != scanner.HashNone && mode != scanner.HashQuick && mode != scanner.HashFull {
@@ -302,9 +308,21 @@ func scanCommand(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	writer, err := c.StartSnapshot(ctx, drive.ID, root, string(mode))
+	scanOptions := catalog.ScanOptions{HashMode: string(mode), Exclude: excludes}
+	var writer *catalog.SnapshotWriter
+	if *resume {
+		writer, err = c.ResumeScan(ctx, drive.ID, root, scanOptions)
+	} else {
+		writer, err = c.StartScan(ctx, drive.ID, root, scanOptions)
+	}
 	if err != nil {
 		return err
+	}
+	for _, id := range writer.Superseded() {
+		fmt.Fprintf(stderr, "Note: the interrupted scan of this drive (snapshot %d) was discarded; use --resume to continue one instead.\n", id)
+	}
+	if writer.Resumed() && !*jsonOutput {
+		fmt.Fprintf(stderr, "Resuming snapshot %d: paths it already stored are skipped.\n", writer.ID())
 	}
 	completed := false
 	defer func() {
@@ -313,7 +331,7 @@ func scanCommand(args []string, stdout, stderr io.Writer) error {
 		}
 	}()
 	started := time.Now()
-	result, err := scanner.Scan(ctx, root, scanner.Options{HashMode: mode, Exclude: excludes, MaxRate: *maxRate}, writer.Add,
+	result, err := scanner.Scan(ctx, root, scanner.Options{HashMode: mode, Exclude: excludes, MaxRate: *maxRate, Skip: writer.Has}, writer.Add,
 		func(progress scanner.Progress) {
 			if !*jsonOutput {
 				fmt.Fprintf(stderr, "\rIndexed %d files · %s", progress.Files, humanBytes(progress.Bytes))
@@ -329,13 +347,26 @@ func scanCommand(args []string, stdout, stderr io.Writer) error {
 	if !*jsonOutput {
 		fmt.Fprintln(stderr)
 	}
+	if err != nil && ctx.Err() != nil {
+		// Ctrl-C or SIGTERM: keep what was read and leave the scan resumable.
+		if interruptErr := writer.Interrupt(err); interruptErr != nil {
+			fmt.Fprintf(stderr, "Warning: could not record the interruption now (%v); the scan becomes resumable once its heartbeat is %s old.\n",
+				interruptErr, catalog.VerifyStaleAfter)
+		}
+		resumeCommand := fmt.Sprintf("coldshelf scan %q --drive %s --hash %s", root, drive.ID, mode)
+		for _, pattern := range excludes {
+			resumeCommand += fmt.Sprintf(" --exclude %q", pattern)
+		}
+		return fmt.Errorf("scan interrupted; snapshot %d stays resumable for %d days: %s --resume",
+			writer.ID(), int(catalog.ScanResumableFor.Hours()/24), resumeCommand)
+	}
 	if err != nil {
 		_ = writer.Fail(err)
 		return err
 	}
 	snapshot, err := writer.Complete()
 	if err != nil {
-		return err
+		return fmt.Errorf("%w; the scan was left resumable with --resume", err)
 	}
 	completed = true
 	if !*forceIdentity {
@@ -349,7 +380,7 @@ func scanCommand(args []string, stdout, stderr io.Writer) error {
 		}{drive, snapshot, time.Since(started).Round(time.Millisecond).String()})
 	}
 	fmt.Fprintf(stdout, "Cataloged %s\n  ID:         %s\n  Snapshot:   %d\n  Files:      %d\n  Folders:    %d\n  Size:       %s\n  Read errors: %d\n  Duration:   %s\n",
-		drive.Name, drive.ID, snapshot.ID, result.Files, result.Directories, humanBytes(result.Bytes), result.Errors, result.Duration.Round(time.Millisecond))
+		drive.Name, drive.ID, snapshot.ID, snapshot.FileCount, snapshot.DirectoryCount, humanBytes(snapshot.TotalBytes), snapshot.ErrorCount, result.Duration.Round(time.Millisecond))
 	return nil
 }
 

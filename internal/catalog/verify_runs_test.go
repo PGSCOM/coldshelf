@@ -50,8 +50,8 @@ func TestOpenMigratesPreservationVersionOneCatalog(t *testing.T) {
 	}
 
 	migrated := openCatalog(t, path)
-	if got := metadataValue(t, path, "preservation_schema_version"); got != "6" {
-		t.Fatalf("preservation_schema_version = %q, want 6", got)
+	if got := metadataValue(t, path, "preservation_schema_version"); got != "7" {
+		t.Fatalf("preservation_schema_version = %q, want 7", got)
 	}
 	if got := metadataValue(t, path, "schema_version"); got != "2" {
 		t.Fatalf("schema_version = %q, want upstream 2 untouched", got)
@@ -195,14 +195,7 @@ func TestStartingWhileACatalogWriterHoldsTheLockIsCatalogBusy(t *testing.T) {
 		t.Fatal(err)
 	}
 	snapshot := writeSnapshot(t, db, drive.ID, []catalog.Entry{{Path: "a", Name: "a", Kind: "file"}})
-	holder, err := openCatalog(t, path).StartSnapshot(ctx, drive.ID, "/mnt/a", "none")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := holder.Add(catalog.Entry{Path: "held", Name: "held", Kind: "file"}); err != nil {
-		t.Fatal(err)
-	}
-	defer holder.Fail(errors.New("released"))
+	holdWriteLock(t, path)
 	if _, err := db.StartVerifyRun(ctx, drive.ID, snapshot.ID, "/mnt/a"); !errors.Is(err, catalog.ErrCatalogBusy) {
 		t.Fatalf("start while a scan holds the catalog: %v", err)
 	}

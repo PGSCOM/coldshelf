@@ -18,7 +18,7 @@ import (
 // catalog that observed it. The same holds for SMART reports and drive events.
 const (
 	preservationVersionKey    = "preservation_schema_version"
-	preservationSchemaVersion = 6
+	preservationSchemaVersion = 7
 )
 
 var preservationSchemaStatements = []string{
@@ -174,6 +174,22 @@ var preservationSchemaStatements = []string{
 			role TEXT NOT NULL DEFAULT 'master' CHECK (role IN ('master','copy','export','reference')),
 			PRIMARY KEY (project_id, drive_id, path)
 		)`,
+	// Version 7: the run state of a batched, resumable scan (one row per
+	// snapshot written by this fork). options is the canonical JSON of what a
+	// resume must repeat (root, hash mode, excludes); owner is a random token
+	// of the process writing it and updated_at its heartbeat. The snapshot row
+	// keeps status 'scanning' until the scan completes or fails, so upstream
+	// readers never see a partial snapshot as complete. See docs/SCANNING.md.
+	`CREATE TABLE IF NOT EXISTS scan_runs (
+			snapshot_id INTEGER PRIMARY KEY REFERENCES snapshots(id) ON DELETE CASCADE,
+			drive_id TEXT NOT NULL REFERENCES drives(id) ON DELETE CASCADE,
+			status TEXT NOT NULL CHECK (status IN ('running','interrupted','failed','complete')),
+			options TEXT NOT NULL,
+			owner TEXT NOT NULL DEFAULT '',
+			resumes INTEGER NOT NULL DEFAULT 0,
+			updated_at INTEGER NOT NULL
+		)`,
+	`CREATE INDEX IF NOT EXISTS idx_scan_runs_drive ON scan_runs(drive_id, status)`,
 }
 
 // migratePreservationTx creates the fork tables after the upstream migration.

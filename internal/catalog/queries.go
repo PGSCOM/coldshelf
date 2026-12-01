@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -81,9 +82,11 @@ func (c *Catalog) ListEntries(ctx context.Context, snapshotID int64, parent stri
 	if limit <= 0 || limit > 1000 {
 		limit = 250
 	}
+	// Only complete snapshots: a running or interrupted scan's partial
+	// entries are never shown.
 	rows, err := c.db.QueryContext(ctx, `SELECT id, snapshot_id, path, parent_path, name, extension,
 		kind, size, modified_at, hash, hidden FROM entries
-		WHERE snapshot_id=? AND parent_path=?
+		WHERE snapshot_id=(SELECT id FROM snapshots WHERE id=? AND status='complete') AND parent_path=?
 		ORDER BY CASE kind WHEN 'directory' THEN 0 ELSE 1 END, name COLLATE NOCASE LIMIT ? OFFSET ?`,
 		snapshotID, normalizeCatalogPath(parent), limit, offset)
 	if err != nil {
@@ -385,6 +388,8 @@ func (c *Catalog) exportDriveJSON(ctx context.Context, out *bufio.Writer, drive 
 	if err != nil {
 		return err
 	}
+	// A running or interrupted scan is not part of the drive's history yet.
+	snapshots = slices.DeleteFunc(snapshots, func(s Snapshot) bool { return s.Status == "scanning" })
 	// Encode the drive with no entries, then stream the entries in place of
 	// the trailing "[]".
 	head, err := json.MarshalIndent(exportDrive{Drive: drive, Snapshots: snapshots, Entries: []Entry{}}, "    ", "  ")

@@ -561,24 +561,11 @@ func TestBlockedBatchCommitLeavesARunThatResumes(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	f := newFixture(t)
-	var holder *catalog.SnapshotWriter
+	var release func()
 	_, err := f.verify(t, verify.Options{BatchFiles: 2, BatchEvery: time.Hour, OnProgress: func(p verify.Progress) {
-		if p.Files != 3 {
-			return
-		}
-		// A scan in another connection takes the catalog's write lock.
-		other, err := catalog.Open(f.dbPath)
-		if err != nil {
-			t.Error(err)
-			return
-		}
-		t.Cleanup(func() { other.Close() })
-		if holder, err = other.StartSnapshot(ctx, f.drive.ID, f.root, "none"); err != nil {
-			t.Error(err)
-			return
-		}
-		if err := holder.Add(catalog.Entry{Path: "held", Name: "held", Kind: "file"}); err != nil {
-			t.Error(err)
+		if p.Files == 3 {
+			// Another process's writer takes the catalog's write lock.
+			release = holdWriteLock(t, f.dbPath)
 		}
 	}})
 	if err == nil || !strings.Contains(err.Error(), "could not be released") || !strings.Contains(err.Error(), "resume with --resume") {
@@ -588,9 +575,7 @@ func TestBlockedBatchCommitLeavesARunThatResumes(t *testing.T) {
 	if err != nil || len(runs) != 1 || runs[0].Status != "running" || runs[0].FilesOK != 2 || runs[0].LastPath != f.files[1] {
 		t.Fatalf("blocked run must keep its last committed batch: %#v, %v", runs, err)
 	}
-	if err := holder.Fail(errors.New("test scan released")); err != nil {
-		t.Fatal(err)
-	}
+	release()
 	// The stopped process could not mark the run interrupted, so its recent
 	// heartbeat still holds the drive until it goes stale.
 	if _, err := f.verify(t, verify.Options{Resume: true}); !errors.Is(err, catalog.ErrVerifyBusy) {
@@ -607,32 +592,15 @@ func TestBlockedCommitReleasesTheRunOnceTheLockIsFree(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	f := newFixture(t)
-	var holder *catalog.SnapshotWriter
+	var release func()
 	run, err := verify.RunWithReleaseHook(ctx, f.c, f.drive.ID, verify.Options{Mount: f.root, BatchFiles: 2, BatchEvery: time.Hour,
 		OnProgress: func(p verify.Progress) {
-			if p.Files != 3 {
-				return
-			}
-			other, err := catalog.Open(f.dbPath)
-			if err != nil {
-				t.Error(err)
-				return
-			}
-			t.Cleanup(func() { other.Close() })
-			if holder, err = other.StartSnapshot(ctx, f.drive.ID, f.root, "none"); err != nil {
-				t.Error(err)
-				return
-			}
-			if err := holder.Add(catalog.Entry{Path: "held", Name: "held", Kind: "file"}); err != nil {
-				t.Error(err)
+			if p.Files == 3 {
+				release = holdWriteLock(t, f.dbPath)
 			}
 		}},
-		// The scan finishes between the failed commit and the release.
-		func() {
-			if err := holder.Fail(errors.New("test scan released")); err != nil {
-				t.Error(err)
-			}
-		})
+		// The other writer finishes between the failed commit and the release.
+		func() { release() })
 	if err == nil || !strings.Contains(err.Error(), "marked interrupted") || run.Status != "interrupted" {
 		t.Fatalf("released run: %v, %#v", err, run)
 	}
@@ -742,4 +710,33 @@ func TestProgressReportsTotalsAndResumedCounts(t *testing.T) {
 		last.PriorFiles+last.Files != last.TotalFiles || last.PriorBytes+last.Bytes != run.BytesRead || run.BytesRead != wantBytes {
 		t.Fatalf("resumed invocation: %v, first %#v, last %#v, run %#v", err, first, last, run)
 	}
+}
+
+// holdWriteLock takes the catalog's write lock in another connection, as a
+// writer in another process does, until release is called.
+func holdWriteLock(t *testing.T, path string) (release func()) {
+	t.Helper()
+	ctx := context.Background()
+	raw, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := raw.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+		t.Fatal(err)
+	}
+	released := false
+	release = func() {
+		if !released {
+			released = true
+			conn.ExecContext(ctx, "ROLLBACK")
+			conn.Close()
+			raw.Close()
+		}
+	}
+	t.Cleanup(release)
+	return release
 }

@@ -258,6 +258,10 @@ func (s *Server) startScan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	job, err := s.jobs.Start(input)
+	if errors.Is(err, catalog.ErrScanBusy) || errors.Is(err, catalog.ErrCatalogBusy) {
+		writeError(w, http.StatusConflict, err)
+		return
+	}
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err)
 		return
