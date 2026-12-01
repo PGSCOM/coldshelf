@@ -134,6 +134,12 @@ rescan them.
   removes `sha256:` hashes (unless `--trust-full-hashes`), copies only complete
   snapshots, and renumbers snapshot IDs. See [CATALOG_IMPORT.md](CATALOG_IMPORT.md).
 - `export --format json|csv` is not a backup: it contains only each drive's
-  latest snapshot.
+  latest snapshot. Exports stream row by row, so memory stays flat. With
+  `--out`, the file is written to a temporary file and renamed over `--out`
+  only after a complete write (an existing export is replaced, as before). The
+  web download (`/api/export`) cannot take back bytes already sent: if the
+  catalog fails mid-stream, the server logs the error and aborts the
+  connection, so the browser reports a failed download instead of saving a
+  truncated file.
 - Never copy a live catalog with `cp`: the main file without its `-wal` file can
   be inconsistent. Use `coldshelf backup`.

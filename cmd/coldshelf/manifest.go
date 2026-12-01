@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 
 	"github.com/CAOShurong/coldshelf/internal/catalog"
 	"github.com/CAOShurong/coldshelf/internal/server"
@@ -56,45 +58,62 @@ func manifestCommand(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 	defer c.Close()
-	ctx := context.Background()
+	// Ctrl-C cancels the row loop, so the temporary --out file is removed.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
 	drive, err := c.ResolveDrive(ctx, options.drive)
 	if err != nil {
 		return err
 	}
 	var summary catalog.ManifestSummary
+	var problems error
 	write := func(w io.Writer) error {
+		var err error
 		summary, err = c.WriteManifest(ctx, drive.ID, options.snapshotID, w)
-		if err == nil && summary.Files == 0 {
-			// A manifest that checks nothing must never look like a success.
-			err = fmt.Errorf("drive %s has no files with a full SHA-256 in snapshot %d; rescan with --hash full", drive.Name, summary.SnapshotID)
+		if err != nil {
+			return err
 		}
-		return err
+		if summary.Files == 0 {
+			// A manifest that checks nothing must never look like a success.
+			return fmt.Errorf("drive %s has no files with a full SHA-256 in snapshot %d; rescan with --hash full", drive.Name, summary.SnapshotID)
+		}
+		if summary.Unhashed > 0 && !options.allowUnhashed {
+			problems = problemsFoundError{fmt.Sprintf("%d file(s) have no full hash; rescan with --hash full, or pass --allow-unhashed", summary.Unhashed)}
+			if options.outPath != "" {
+				// An incomplete manifest is not published as a file.
+				return problems
+			}
+		}
+		return nil
 	}
+	where := "stdout"
 	if options.outPath == "" {
 		err = write(stdout)
 	} else {
+		where = options.outPath
 		err = catalog.CreateFileNoReplace(options.outPath, write)
+		if problems != nil {
+			where = "nothing written (pass --allow-unhashed to write it anyway)"
+		}
 	}
-	if err != nil {
+	if err != nil && problems == nil {
 		return err
 	}
-	where := "stdout"
-	if options.outPath != "" {
-		where = options.outPath
-	}
 	fmt.Fprintf(stderr, "%s · snapshot %d · %d file(s), %s → %s\n", drive.Name, summary.SnapshotID, summary.Files, humanBytes(summary.Bytes), where)
-	if summary.Unhashed == 0 {
-		return nil
+	printPaths(stderr, summary.Special, summary.SpecialPaths, "special file(s) (FIFO, socket, device) have no content to hash and are not in the manifest")
+	printPaths(stderr, summary.Unhashed, summary.UnhashedPaths, "file(s) have no full SHA-256 and are NOT in the manifest")
+	return problems
+}
+
+func printPaths(w io.Writer, count int64, paths []string, what string) {
+	if count == 0 {
+		return
 	}
-	fmt.Fprintf(stderr, "%d file(s) have no full SHA-256 and are NOT in the manifest:\n", summary.Unhashed)
-	for _, path := range summary.UnhashedPaths {
-		fmt.Fprintf(stderr, "  %q\n", path)
+	fmt.Fprintf(w, "%d %s:\n", count, what)
+	for _, path := range paths {
+		fmt.Fprintf(w, "  %q\n", path)
 	}
-	if listed := int64(len(summary.UnhashedPaths)); listed < summary.Unhashed {
-		fmt.Fprintf(stderr, "  ... and %d more\n", summary.Unhashed-listed)
+	if listed := int64(len(paths)); listed < count {
+		fmt.Fprintf(w, "  ... and %d more\n", count-listed)
 	}
-	if options.allowUnhashed {
-		return nil
-	}
-	return problemsFoundError{fmt.Sprintf("%d file(s) have no full hash; rescan with --hash full, or pass --allow-unhashed", summary.Unhashed)}
 }

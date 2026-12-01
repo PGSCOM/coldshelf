@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -40,7 +41,8 @@ func TestManifestLineEscapesLikeCoreutils(t *testing.T) {
 		"dir/plain name.txt": digest + "  dir/plain name.txt\n",
 		`back\slash`:         `\` + digest + `  back\\slash` + "\n",
 		"new\nline":          `\` + digest + `  new\nline` + "\n",
-		"tab\tcr\r":          digest + "  tab\tcr\r\n",
+		"tab\tmid\rcr":       `\` + digest + "  tab\tmid\\rcr\n",
+		"Icon\r":             `\` + digest + `  Icon\r` + "\n",
 	} {
 		if got := catalog.ManifestLine(digest, path); got != want {
 			t.Errorf("%q: got %q, want %q", path, got, want)
@@ -48,8 +50,9 @@ func TestManifestLineEscapesLikeCoreutils(t *testing.T) {
 	}
 }
 
-// seedManifestCatalog writes a complete snapshot with hashed, unhashed and
-// quick-hashed files, a directory and a symlink, plus a later failed scan.
+// seedManifestCatalog writes a complete snapshot with hashed, unhashed (hash
+// error recorded) and quick-hashed files, a special file (no hash and no hash
+// error), a directory and a symlink, plus a later failed scan.
 func seedManifestCatalog(t *testing.T) (dbPath string, snapshotID, failedID int64) {
 	t.Helper()
 	ctx := context.Background()
@@ -76,11 +79,13 @@ func seedManifestCatalog(t *testing.T) (dbPath string, snapshotID, failedID int6
 		{Path: "unhashed.bin", Name: "unhashed.bin", Kind: "file", Size: 9},
 		{Path: "quick.bin", Name: "quick.bin", Kind: "file", Size: 9, Hash: "quick:deadbeef"},
 		{Path: "link", Name: "link", Kind: "symlink", Hash: "sha256:" + sha("not a file")},
+		{Path: "fifo", Name: "fifo", Kind: "file"},
 	} {
 		if err := writer.Add(entry); err != nil {
 			t.Fatal(err)
 		}
 	}
+	writer.AddError("unhashed.bin", "hash", errors.New("input/output error"))
 	snapshot, err := writer.Complete()
 	if err != nil {
 		t.Fatal(err)
@@ -111,7 +116,8 @@ func TestManifestCommand(t *testing.T) {
 	if stdout.String() != want {
 		t.Fatalf("manifest:\n%s\nwant:\n%s", stdout.String(), want)
 	}
-	if !strings.Contains(stderr.String(), `"unhashed.bin"`) || !strings.Contains(stderr.String(), `"quick.bin"`) || !strings.Contains(stderr.String(), "4 file(s)") {
+	if !strings.Contains(stderr.String(), `"unhashed.bin"`) || !strings.Contains(stderr.String(), `"quick.bin"`) || !strings.Contains(stderr.String(), "4 file(s)") ||
+		!strings.Contains(stderr.String(), "1 special file(s)") || !strings.Contains(stderr.String(), `"fifo"`) {
 		t.Fatalf("stderr summary: %s", stderr.String())
 	}
 
@@ -120,8 +126,15 @@ func TestManifestCommand(t *testing.T) {
 		t.Fatalf("--allow-unhashed: %v\n%s", err, stdout.String())
 	}
 
-	// --out writes a new file and never replaces one.
+	// Unhashed files without --allow-unhashed: --out publishes nothing.
 	out := filepath.Join(t.TempDir(), "cold.sha256")
+	err = run([]string{"manifest", "Cold", "--out", out, "--db", dbPath}, io.Discard, io.Discard)
+	if exitCode(err) != 2 {
+		t.Fatalf("--out with unhashed files: exit %d (%v)", exitCode(err), err)
+	}
+	assertNoPartialFiles(t, filepath.Dir(out), 0)
+
+	// --out writes a new file and never replaces one.
 	if err := run([]string{"manifest", "Cold", "--allow-unhashed", "--out", out, "--db", dbPath}, io.Discard, io.Discard); err != nil {
 		t.Fatal(err)
 	}
@@ -195,10 +208,74 @@ func TestManifestWithNoHashedFilesFailsAndPublishesNothing(t *testing.T) {
 	}
 }
 
+// When some scan errors were not stored, a file without a hash may have failed
+// hashing, so it counts as unhashed, never as a special file.
+func TestManifestSpecialFilesNeedEveryScanErrorStored(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "catalog.db")
+	c, err := catalog.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	drive, err := c.CreateDrive(ctx, catalog.NewDrive{Name: "Noisy"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writer, err := c.StartSnapshot(ctx, drive.ID, "/mnt/n", "full")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range []catalog.Entry{
+		{Path: "a", Name: "a", Kind: "file", Size: 1, Hash: "sha256:" + sha("a")},
+		{Path: "x", Name: "x", Kind: "file", Size: 1},
+	} {
+		if err := writer.Add(entry); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := range catalog.MaxStoredScanErrors + 1 {
+		writer.AddError("dir/"+strconv.Itoa(i), "walk", errors.New("denied"))
+	}
+	if _, err := writer.Complete(); err != nil {
+		t.Fatal(err)
+	}
+	c.Close()
+	var stderr bytes.Buffer
+	err = run([]string{"manifest", "Noisy", "--db", dbPath}, io.Discard, &stderr)
+	if exitCode(err) != 2 || strings.Contains(stderr.String(), "special") {
+		t.Fatalf("exit %d (%v)\n%s", exitCode(err), err, stderr.String())
+	}
+}
+
 func assertNoPartialFiles(t *testing.T, dir string, want int) {
 	t.Helper()
 	names, err := os.ReadDir(dir)
 	if err != nil || len(names) != want {
 		t.Fatalf("directory %s holds %d entries, want %d (%v)", dir, len(names), want, err)
+	}
+}
+
+// A failed export never leaves a truncated file: the previous export stays.
+func TestExportOutKeepsPreviousFileOnFailure(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	out := filepath.Join(dir, "export.json")
+	if err := writeFileReplacing(out, func(w io.Writer) error { _, err := io.WriteString(w, "old"); return err }); err != nil {
+		t.Fatal(err)
+	}
+	err := writeFileReplacing(out, func(w io.Writer) error {
+		io.WriteString(w, `{"partial":`)
+		return errors.New("database went away")
+	})
+	if data, _ := os.ReadFile(out); err == nil || string(data) != "old" {
+		t.Fatalf("failed export: %v, file %q", err, data)
+	}
+	assertNoPartialFiles(t, dir, 1)
+	if err := writeFileReplacing(out, func(w io.Writer) error { _, err := io.WriteString(w, "new"); return err }); err != nil {
+		t.Fatal(err)
+	}
+	if data, _ := os.ReadFile(out); string(data) != "new" {
+		t.Fatalf("export not replaced: %q", data)
 	}
 }

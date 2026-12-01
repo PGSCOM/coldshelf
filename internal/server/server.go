@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log"
 	"mime"
 	"net"
 	"net/http"
@@ -257,19 +258,38 @@ func (s *Server) job(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) export(w http.ResponseWriter, r *http.Request) {
 	format := strings.ToLower(r.URL.Query().Get("format"))
+	export := s.catalog.ExportJSON
 	if format == "csv" {
+		export = s.catalog.ExportCSV
 		w.Header().Set("Content-Type", "text/csv; charset=utf-8")
 		w.Header().Set("Content-Disposition", `attachment; filename="coldshelf-export.csv"`)
-		if err := s.catalog.ExportCSV(r.Context(), w); err != nil {
+	} else {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.Header().Set("Content-Disposition", `attachment; filename="coldshelf-export.json"`)
+	}
+	// The export streams, so an error can come after the 200 status and part
+	// of the body were sent. Then log it and abort the connection: the client
+	// sees a failed download, never a complete-looking truncated file.
+	counter := &countingWriter{w: w}
+	if err := export(r.Context(), counter); err != nil {
+		if counter.n == 0 {
 			writeError(w, http.StatusInternalServerError, err)
+			return
 		}
-		return
+		log.Printf("export aborted after %d bytes: %v", counter.n, err)
+		panic(http.ErrAbortHandler)
 	}
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.Header().Set("Content-Disposition", `attachment; filename="coldshelf-export.json"`)
-	if err := s.catalog.ExportJSON(r.Context(), w); err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-	}
+}
+
+type countingWriter struct {
+	w io.Writer
+	n int64
+}
+
+func (c *countingWriter) Write(p []byte) (int, error) {
+	n, err := c.w.Write(p)
+	c.n += int64(n)
+	return n, err
 }
 
 func respond(w http.ResponseWriter, value any, err error) {

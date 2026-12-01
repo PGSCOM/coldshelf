@@ -13,8 +13,8 @@ import (
 	"strings"
 )
 
-// MaxListedUnhashed caps the unhashed paths kept in a ManifestSummary; the
-// count is always exact.
+// MaxListedUnhashed caps the unhashed and special paths kept in a
+// ManifestSummary; the counts are always exact.
 const MaxListedUnhashed = 100
 
 type ManifestSummary struct {
@@ -24,6 +24,9 @@ type ManifestSummary struct {
 	Bytes         int64    `json:"bytes"`
 	Unhashed      int64    `json:"unhashed"`
 	UnhashedPaths []string `json:"unhashed_paths"`
+	// Special files (FIFOs, sockets, devices) have no content to hash.
+	Special      int64    `json:"special"`
+	SpecialPaths []string `json:"special_paths"`
 }
 
 // WriteManifest writes one GNU sha256sum line per file of a complete snapshot,
@@ -50,9 +53,19 @@ func (c *Catalog) WriteManifest(ctx context.Context, driveID string, snapshotID 
 	if snapshot.Status != "complete" {
 		return ManifestSummary{}, fmt.Errorf("snapshot %d is %s, not complete; a manifest of it would look complete", snapshotID, snapshot.Status)
 	}
-	summary := ManifestSummary{DriveID: drive.ID, SnapshotID: snapshotID, UnhashedPaths: []string{}}
-	rows, err := c.db.QueryContext(ctx, `SELECT path, size, hash FROM entries
-		WHERE snapshot_id=? AND kind='file' ORDER BY path COLLATE BINARY`, snapshotID)
+	// The catalog does not store file types. A full-hash scan hashes every
+	// regular file and records each failure in scan_errors, so a file it left
+	// without a hash and without a hash error was a special file (the scanner
+	// never opens those). That holds only if every error of the scan is stored.
+	var storedErrors int64
+	if err := c.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM scan_errors WHERE snapshot_id=?`, snapshotID).Scan(&storedErrors); err != nil {
+		return ManifestSummary{}, fmt.Errorf("count scan errors: %w", err)
+	}
+	detectSpecial := snapshot.HashMode == "full" && snapshot.ErrorCount <= storedErrors
+	summary := ManifestSummary{DriveID: drive.ID, SnapshotID: snapshotID, UnhashedPaths: []string{}, SpecialPaths: []string{}}
+	rows, err := c.db.QueryContext(ctx, `SELECT e.path, e.size, e.hash, EXISTS(SELECT 1 FROM scan_errors s
+		WHERE s.snapshot_id=e.snapshot_id AND s.path=e.path AND s.op='hash')
+		FROM entries e WHERE e.snapshot_id=? AND e.kind='file' ORDER BY e.path COLLATE BINARY`, snapshotID)
 	if err != nil {
 		return ManifestSummary{}, fmt.Errorf("read manifest entries: %w", err)
 	}
@@ -61,10 +74,18 @@ func (c *Catalog) WriteManifest(ctx context.Context, driveID string, snapshotID 
 	for rows.Next() {
 		var path, hash string
 		var size int64
-		if err := rows.Scan(&path, &size, &hash); err != nil {
+		var hashFailed bool
+		if err := rows.Scan(&path, &size, &hash, &hashFailed); err != nil {
 			return ManifestSummary{}, err
 		}
 		digest, ok := sha256Hex(hash)
+		if !ok && hash == "" && detectSpecial && !hashFailed {
+			summary.Special++
+			if len(summary.SpecialPaths) < MaxListedUnhashed {
+				summary.SpecialPaths = append(summary.SpecialPaths, path)
+			}
+			continue
+		}
 		if !ok {
 			summary.Unhashed++
 			if len(summary.UnhashedPaths) < MaxListedUnhashed {
@@ -84,11 +105,13 @@ func (c *Catalog) WriteManifest(ctx context.Context, driveID string, snapshotID 
 	return summary, out.Flush()
 }
 
-// ManifestLine formats one line the way GNU sha256sum does: a name holding a
-// backslash or newline is escaped and the line starts with a backslash.
+// ManifestLine formats one line the way GNU sha256sum (9.x) does: a name
+// holding a backslash, newline or carriage return is escaped and the line
+// starts with a backslash. An unescaped trailing CR would be stripped by
+// sha256sum -c (macOS "Icon\r" files).
 func ManifestLine(digest, path string) string {
-	if strings.ContainsAny(path, "\\\n") {
-		path = strings.NewReplacer(`\`, `\\`, "\n", `\n`).Replace(path)
+	if strings.ContainsAny(path, "\\\n\r") {
+		path = strings.NewReplacer(`\`, `\\`, "\n", `\n`, "\r", `\r`).Replace(path)
 		return `\` + digest + "  " + path + "\n"
 	}
 	return digest + "  " + path + "\n"
