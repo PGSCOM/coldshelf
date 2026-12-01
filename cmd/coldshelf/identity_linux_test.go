@@ -82,14 +82,14 @@ func TestIdentityCommandsEndToEnd(t *testing.T) {
 	if _, errOut, code := cli("scan", mounts["clone"], "--name", "Clone", "--force-identity"); code != 0 || !strings.Contains(errOut, "--force-identity") {
 		t.Fatalf("forced clone scan: %d %s", code, errOut)
 	}
-	report, _ := identity("A")
-	if report.Conflicts != 1 || len(report.Stored[0].SharedWith) != 1 || report.Stored[0].SharedWith[0].Name != "Clone" {
-		t.Fatalf("clone conflict: %#v", report)
+	// A forced scan records nothing: the clone never takes A's identity.
+	if report, _ := identity("Clone"); len(report.Stored) != 0 {
+		t.Fatalf("a forced scan recorded identities: %#v", report)
 	}
-	if report, code := identity("A", "--path", mounts["clone"]); code != 0 || report.Check.Verdict != "unknown" {
-		t.Fatalf("a shared UUID decided: %d %#v", code, report)
+	if report, _ := identity("A"); report.Conflicts != 0 || len(report.Stored) != 1 {
+		t.Fatalf("A after the forced clone scan: %#v", report)
 	}
-	if out, _, _ := cli("identity", "A", "--path", mounts["a"]); !strings.Contains(out, "CONFLICT: also recorded on \"Clone\"") || !strings.Contains(out, "Verdict: unknown") {
+	if out, _, _ := cli("identity", "A", "--path", mounts["a"]); !strings.Contains(out, "Verdict: match") || !strings.Contains(out, "still checks its top-level entries") {
 		t.Fatalf("text report:\n%s", out)
 	}
 	if _, _, code := cli("identity"); code != 1 {

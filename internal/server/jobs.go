@@ -113,11 +113,11 @@ func (m *jobManager) Start(input ScanRequest) (ScanJob, error) {
 	m.jobs[jobID] = job
 	m.mu.Unlock()
 
-	go m.run(jobID, driveID, root, mode, input.Exclude)
+	go m.run(jobID, driveID, root, mode, input.Exclude, !input.ForceIdentity)
 	return m.Get(jobID)
 }
 
-func (m *jobManager) run(jobID, driveID, root string, mode scanner.HashMode, exclude []string) {
+func (m *jobManager) run(jobID, driveID, root string, mode scanner.HashMode, exclude []string, recordIdentity bool) {
 	ctx := context.Background()
 	m.update(jobID, func(job *ScanJob) { job.Status = "scanning" })
 
@@ -144,7 +144,9 @@ func (m *jobManager) run(jobID, driveID, root string, mode scanner.HashMode, exc
 		m.fail(jobID, err)
 		return
 	}
-	recordScanIdentity(m.catalog, driveID, root)
+	if recordIdentity { // never after a forced scan: it would teach the drive another disk's identity
+		recordScanIdentity(m.catalog, driveID, root)
+	}
 	m.update(jobID, func(job *ScanJob) {
 		job.Status = "complete"
 		job.CompletedAt = time.Now().UTC()

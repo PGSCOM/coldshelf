@@ -238,14 +238,15 @@ async function loadIdentity() {
   }
 }
 
-// One line: the strongest recorded identities, and any value another drive
-// also recorded (a clone or a shared USB serial), which never decides.
+// One line: the strongest recorded identities, and any volume identity
+// another drive also recorded (a clone), which never decides. A disk
+// identity shared by partitions of one disk is not a conflict.
 function identitySummary(report) {
   const strong = report.stored.filter((item) => item.strong);
   if (!strong.length) return "Not recorded yet · a scan or verify of the drive's mount point records it";
   const parts = strong.slice(0, 2).map((item) => `${item.kind.replace("_", " ")} ${item.value}`);
   if (strong.length > 2) parts.push(`${strong.length - 2} more`);
-  const shared = report.stored.filter((item) => item.shared_with?.length);
+  const shared = report.stored.filter((item) => item.conflict);
   if (shared.length) {
     const names = [...new Set(shared.flatMap((item) => item.shared_with.map((other) => other.name)))];
     parts.push(`Conflict: ${shared.length} shared with ${names.join(", ")}, not used to identify`);

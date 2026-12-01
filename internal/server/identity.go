@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"log"
 	"net/http"
 
 	"github.com/CAOShurong/coldshelf/internal/catalog"
@@ -9,7 +10,7 @@ import (
 )
 
 // DriveIdentityReport is a drive's recorded physical identities. Conflicts
-// counts values also recorded on another drive.
+// counts volume identities also recorded on another drive (clones).
 type DriveIdentityReport struct {
 	DriveID   string                   `json:"drive_id"`
 	Stored    []catalog.StoredIdentity `json:"stored"`
@@ -25,7 +26,7 @@ func (s *Server) driveIdentity(w http.ResponseWriter, r *http.Request) {
 	stored, err := s.catalog.DriveIdentities(r.Context(), drive.ID)
 	report := DriveIdentityReport{DriveID: drive.ID, Stored: stored}
 	for _, item := range stored {
-		if len(item.SharedWith) > 0 {
+		if item.Conflict {
 			report.Conflicts++
 		}
 	}
@@ -36,7 +37,10 @@ func (s *Server) driveIdentity(w http.ResponseWriter, r *http.Request) {
 // identity belongs to another drive, or is not the identity of the existing
 // drive being rescanned (drive.ID set).
 func checkScanIdentity(ctx context.Context, c *catalog.Catalog, drive catalog.Drive, root string, force bool) error {
-	ids, _ := device.Identify(root) // best effort: unreadable means unknown
+	ids, err := device.Identify(root) // best effort: unreadable means unknown
+	if err != nil {
+		log.Printf("warning: could not read the physical identity of %s: %v", root, err)
+	}
 	check, err := c.CheckIdentity(ctx, drive.ID, ids)
 	if err != nil {
 		return err

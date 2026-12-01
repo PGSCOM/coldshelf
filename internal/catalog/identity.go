@@ -31,11 +31,14 @@ type DriveRef struct {
 }
 
 // StoredIdentity is an identity recorded for a drive. SharedWith lists other
-// drives that recorded the same value (clones, USB adapters reporting one
-// serial for every disk): such a value is a conflict and never decides.
+// drives that recorded the same value. A shared volume identity is a
+// Conflict (a clone) and never decides; a shared disk identity usually means
+// partitions of one disk, or a USB adapter reporting one serial for every
+// disk, and is not a conflict.
 type StoredIdentity struct {
 	device.Identity
 	Strong     bool       `json:"strong"`
+	Conflict   bool       `json:"conflict"`
 	FirstSeen  time.Time  `json:"first_seen"`
 	LastSeen   time.Time  `json:"last_seen"`
 	SharedWith []DriveRef `json:"shared_with,omitempty"`
@@ -48,6 +51,9 @@ type IdentityCheck struct {
 	OtherDrives []DriveRef        `json:"other_drives,omitempty"`
 	// Ignored are values of the mount recorded on more than one drive.
 	Ignored []device.Identity `json:"ignored,omitempty"`
+	// DiskMismatch names the disk kind (wwn, disk_serial) whose recorded
+	// values all differ from the mount's: the volume is on another disk.
+	DiskMismatch string `json:"disk_mismatch,omitempty"`
 }
 
 // Volume identities name one filesystem or partition; disk identities name
@@ -104,6 +110,7 @@ func (c *Catalog) DriveIdentities(ctx context.Context, driveID string) ([]Stored
 			continue
 		}
 		item.Strong = device.Strong(item.Kind)
+		item.Conflict = other.ID != "" && slices.Contains(volumeKinds, item.Kind)
 		item.FirstSeen, item.LastSeen = time.Unix(first, 0).UTC(), time.Unix(last, 0).UTC()
 		if other.ID != "" {
 			item.SharedWith = []DriveRef{other}
@@ -114,31 +121,25 @@ func (c *Catalog) DriveIdentities(ctx context.Context, driveID string) ([]Stored
 }
 
 // CheckIdentity decides whether the identities read from a mount belong to
-// driveID ("" for a drive about to be created). Volume identities (filesystem
-// and partition UUIDs, volume serial) decide first; disk identities (WWN,
-// serial) only when no volume identity is comparable, because one disk can
-// hold several cataloged partitions. Labels never decide, and neither does a
-// value recorded on more than one drive.
+// driveID ("" for a drive about to be created).
+//
+// Only volume identities (filesystem and partition UUIDs, volume serial) can
+// match a drive or point at another drive; labels never decide, and neither
+// does a value recorded on more than one drive. Disk identities (WWN, serial)
+// can only refuse: when the drive has recorded values of a disk kind the
+// mount also reports and none of them is the mount's, the mount is a
+// different disk, for example a dd clone carrying the original's UUIDs.
+// They never match nor point at another drive, because one disk can hold
+// several cataloged partitions and some USB adapters report one serial for
+// every disk.
+//
+// A match adds confidence only: callers still run their content checks.
 func (c *Catalog) CheckIdentity(ctx context.Context, driveID string, current []device.Identity) (IdentityCheck, error) {
-	volume, err := c.checkKinds(ctx, driveID, current, volumeKinds)
-	if err != nil || volume.Verdict != IdentityUnknown {
-		return volume, err
-	}
-	if driveID == "" && slices.ContainsFunc(current, func(id device.Identity) bool { return slices.Contains(volumeKinds, id.Kind) }) {
-		// A new volume on a known disk: another partition, or a reformatted disk.
-		return volume, nil
-	}
-	disk, err := c.checkKinds(ctx, driveID, current, diskKinds)
-	disk.Ignored = append(volume.Ignored, disk.Ignored...)
-	return disk, err
-}
-
-func (c *Catalog) checkKinds(ctx context.Context, driveID string, current []device.Identity, kinds []string) (IdentityCheck, error) {
 	check := IdentityCheck{Verdict: IdentityUnknown}
 	others := map[string]DriveRef{}
-	comparable := map[string]bool{} // kinds of the mount that can decide
+	comparable := map[string]bool{} // volume kinds of the mount that can decide
 	for _, id := range current {
-		if !slices.Contains(kinds, id.Kind) {
+		if !slices.Contains(volumeKinds, id.Kind) {
 			continue
 		}
 		owners, err := c.identityOwners(ctx, id)
@@ -162,20 +163,39 @@ func (c *Catalog) checkKinds(ctx context.Context, driveID string, current []devi
 		check.OtherDrives = append(check.OtherDrives, owner)
 	}
 	slices.SortFunc(check.OtherDrives, func(a, b DriveRef) int { return strings.Compare(a.Name, b.Name) })
-	switch {
-	case len(check.OtherDrives) > 0:
+	if len(check.OtherDrives) > 0 {
 		check.Verdict = IdentityOtherDrive
-	case len(check.Matched) > 0:
+		return check, nil
+	}
+	if driveID == "" {
+		return check, nil
+	}
+	stored, err := c.DriveIdentities(ctx, driveID)
+	if err != nil {
+		return IdentityCheck{}, err
+	}
+	if len(check.Matched) > 0 {
 		check.Verdict = IdentityMatch
-	case driveID != "":
-		stored, err := c.DriveIdentities(ctx, driveID)
-		if err != nil {
-			return IdentityCheck{}, err
+	}
+	recorded := map[string][]string{} // disk kind -> values recorded for this drive
+	for _, item := range stored {
+		switch {
+		case slices.Contains(diskKinds, item.Kind):
+			recorded[item.Kind] = append(recorded[item.Kind], item.Value)
+		case check.Verdict == IdentityUnknown && len(item.SharedWith) == 0 && comparable[item.Kind]:
+			check.Verdict = IdentityMismatch // a comparable volume identity, not this one
 		}
-		for _, item := range stored {
-			if len(item.SharedWith) == 0 && slices.Contains(kinds, item.Kind) && comparable[item.Kind] {
-				check.Verdict = IdentityMismatch
+	}
+	for _, kind := range diskKinds {
+		var values []string
+		for _, id := range current {
+			if id.Kind == kind {
+				values = append(values, id.Value)
 			}
+		}
+		known := func(value string) bool { return slices.Contains(recorded[kind], value) }
+		if len(values) > 0 && len(recorded[kind]) > 0 && !slices.ContainsFunc(values, known) {
+			check.Verdict, check.DiskMismatch = IdentityMismatch, kind
 		}
 	}
 	return check, nil
@@ -199,9 +219,12 @@ func (c *Catalog) identityOwners(ctx context.Context, id device.Identity) ([]Dri
 	return owners, rows.Err()
 }
 
+// overrideHint names both ways to override a refusal, for CLI and API users.
+const overrideHint = "--force-identity (CLI) or \"force_identity\": true (API)"
+
 // Err explains a refusal for a mismatch or another drive's identity, and is
 // nil otherwise. driveName is "" for a drive about to be created. Callers
-// skip it when the user passed --force-identity.
+// skip it when the user forced the identity.
 func (check IdentityCheck) Err(driveName, mount string) error {
 	var names []string
 	for _, other := range check.OtherDrives {
@@ -209,14 +232,17 @@ func (check IdentityCheck) Err(driveName, mount string) error {
 	}
 	switch {
 	case check.Verdict == IdentityOtherDrive && driveName == "":
-		return fmt.Errorf("%w: %s is already cataloged as drive %s; rescan it with --drive, or pass --force-identity if it is a different disk (a clone, or a USB adapter that reports the same serial for every disk)",
-			ErrIdentityRefused, mount, strings.Join(names, ", "))
+		return fmt.Errorf("%w: %s is already cataloged as drive %s; rescan it with --drive, or use %s if it is a different disk (a clone)",
+			ErrIdentityRefused, mount, strings.Join(names, ", "), overrideHint)
 	case check.Verdict == IdentityOtherDrive:
-		return fmt.Errorf("%w: %s is not drive %q: its physical identity belongs to drive %s; mount the right drive, or pass --force-identity if they are clones",
-			ErrIdentityRefused, mount, driveName, strings.Join(names, ", "))
+		return fmt.Errorf("%w: %s is not drive %q: its physical identity belongs to drive %s; mount the right drive, or use %s if they are clones",
+			ErrIdentityRefused, mount, driveName, strings.Join(names, ", "), overrideHint)
+	case check.Verdict == IdentityMismatch && check.DiskMismatch != "":
+		return fmt.Errorf("%w: %s is not drive %q: its disk (%s) is not the one recorded for that drive, so it may be a clone of it (see 'coldshelf identity'); mount the right drive, or use %s only if you are sure it is that drive",
+			ErrIdentityRefused, mount, driveName, check.DiskMismatch, overrideHint)
 	case check.Verdict == IdentityMismatch:
-		return fmt.Errorf("%w: %s is not drive %q: none of its physical identities match the ones recorded for that drive (see 'coldshelf identity'); mount the right drive, or pass --force-identity only if you are sure it is that drive",
-			ErrIdentityRefused, mount, driveName)
+		return fmt.Errorf("%w: %s is not drive %q: none of its physical identities match the ones recorded for that drive (see 'coldshelf identity'); mount the right drive, or use %s only if you are sure it is that drive",
+			ErrIdentityRefused, mount, driveName, overrideHint)
 	}
 	return nil
 }

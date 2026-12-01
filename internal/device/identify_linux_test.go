@@ -43,6 +43,10 @@ func fakeRoot(t *testing.T) string {
 50 22 8:17 / /media/archive\04003 rw,nosuid shared:9 - ext4 /dev/sdb1 rw
 51 22 252:0 / /media/crypt rw shared:10 - ext4 /dev/mapper/luks-1 rw
 52 22 0:52 / /media/ntfs rw shared:11 - fuseblk /dev/sdd1 rw,user_id=0
+60 22 8:17 /photos /srv/photos rw shared:12 - ext4 /dev/sdb1 rw
+61 22 0:60 /@data /mnt/data rw shared:13 - btrfs /dev/sdd1 rw,subvol=/@data
+62 22 8:17 / /srv/whole rw shared:14 - ext4 /dev/sdb1 rw
+62 22 8:17 /photos /srv/whole rw shared:15 - ext4 /dev/sdb1 rw
 `)
 	// sdb: USB disk, partition sdb1.
 	write("sys/devices/pci0/usb2/host6/block/sdb/sdb1/partition", "1\n")
@@ -103,6 +107,9 @@ func TestIdentifyAtFakeHost(t *testing.T) {
 			{VolumeSerial, "4E5F-6071"},
 		}},
 		{"/media/archive 03/sub", nil}, // not a mount point
+		{"/srv/photos", nil},           // bind mount of a subdirectory
+		{"/mnt/data", nil},             // btrfs subvolume
+		{"/srv/whole", nil},            // topmost mount is a subdirectory
 		{"/tmp", nil},                  // no block device
 		{"/media/none", nil},
 	} {

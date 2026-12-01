@@ -5,6 +5,7 @@ package device
 import (
 	"bufio"
 	"cmp"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -12,9 +13,11 @@ import (
 	"strings"
 )
 
-// Identify returns the identities of the filesystem mounted at mount. Only a
-// mount point has an identity: a folder inside a mounted volume returns nil,
-// so several folders of one disk can be cataloged as separate "drives".
+// Identify returns the identities of the filesystem mounted at mount. Only
+// the mount point of a whole filesystem has an identity: a folder inside a
+// mounted volume, a bind mount of a subdirectory and a btrfs subvolume other
+// than the top return nil, so several folders of one disk can be cataloged
+// as separate "drives".
 //
 // COLDSHELF_DEVICE_ROOT replaces "/" for /proc, /sys and /dev (tests only).
 func Identify(mount string) ([]Identity, error) {
@@ -25,7 +28,11 @@ func Identify(mount string) ([]Identity, error) {
 	if path, err = filepath.EvalSymlinks(path); err != nil {
 		return nil, err
 	}
-	return identifyAt(cmp.Or(os.Getenv("COLDSHELF_DEVICE_ROOT"), "/"), path)
+	root := os.Getenv("COLDSHELF_DEVICE_ROOT")
+	if root != "" {
+		fmt.Fprintf(os.Stderr, "Warning: COLDSHELF_DEVICE_ROOT=%s: drive identities are read from a fake host (tests only)\n", root)
+	}
+	return identifyAt(cmp.Or(root, "/"), path)
 }
 
 // identifyAt reads <root>/proc/self/mountinfo to find the block device of the
@@ -95,7 +102,10 @@ func identifyAt(root, mount string) ([]Identity, error) {
 }
 
 // findMount returns the major:minor and source of the last (topmost) mount
-// whose mount point is exactly mount; "" when mount is not a mount point.
+// whose mount point is exactly mount; "" when mount is not a mount point, or
+// mounts only part of its filesystem (root field not "/": a bind mount of a
+// subdirectory, a btrfs subvolume), whose identity would be the whole
+// volume's.
 func findMount(mountinfo, mount string) (majmin, source string, err error) {
 	file, err := os.Open(mountinfo)
 	if err != nil {
@@ -112,6 +122,9 @@ func findMount(mountinfo, mount string) (majmin, source string, err error) {
 			continue
 		}
 		majmin, source = fields[2], unescapeOctal(fields[separator+2])
+		if fields[3] != "/" {
+			majmin = ""
+		}
 	}
 	return majmin, source, lines.Err()
 }

@@ -73,7 +73,7 @@ func TestScanJobChecksAndRecordsIdentity(t *testing.T) {
 	if code, body := scan(server.ScanRequest{DriveID: drive.ID, Path: mountB}); code != http.StatusBadRequest || !strings.Contains(body, `is not drive \"A\"`) {
 		t.Fatalf("rescan of A from B: %d %s", code, body)
 	}
-	if code, body := scan(server.ScanRequest{Name: "Again", Path: mountA}); code != http.StatusBadRequest || !strings.Contains(body, "already cataloged") {
+	if code, body := scan(server.ScanRequest{Name: "Again", Path: mountA}); code != http.StatusBadRequest || !strings.Contains(body, "already cataloged") || !strings.Contains(body, "force_identity") {
 		t.Fatalf("A as a new drive: %d %s", code, body)
 	}
 	if drives, _ := db.ListDrives(ctx); len(drives) != 1 {
@@ -81,6 +81,13 @@ func TestScanJobChecksAndRecordsIdentity(t *testing.T) {
 	}
 	if code, status := scan(server.ScanRequest{Name: "Again", Path: mountA, ForceIdentity: true}); code != http.StatusAccepted || status != "complete" {
 		t.Fatalf("forced scan: %d %s", code, status)
+	}
+	again, err := db.ResolveDrive(ctx, "Again")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored, err := db.DriveIdentities(ctx, again.ID); err != nil || len(stored) != 0 {
+		t.Fatalf("a forced scan job recorded identities: %#v, %v", stored, err)
 	}
 }
 

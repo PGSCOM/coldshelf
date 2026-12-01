@@ -20,48 +20,54 @@ On Linux the mount is matched in `/proc/self/mountinfo`, so FUSE mounts
 (ntfs-3g) and device-mapper layers (LUKS, LVM) are followed down to the
 physical disk. macOS and other systems report no identity yet.
 
-Only a **mount point** has an identity. Scanning a folder inside a mounted
-volume records nothing, so several folders of one disk can be cataloged as
-separate drives without tripping the checks below.
+Only the **mount point of a whole filesystem** has an identity. A folder
+inside a mounted volume, a bind mount of a subdirectory (OpenMediaVault
+`/export/<name>`, Docker volumes) and a btrfs subvolume other than the top
+record nothing and are never checked, so several folders of one disk can be
+cataloged as separate drives. On Windows, network shares (UNC paths and
+mapped letters) and `subst` letters have no identity either: they would
+report the serial of the server's or host's volume.
 
 ## The check
 
 Before `verify`, and before `scan` (a rescan with `--drive`, or a new drive),
-the mount's identities are compared with the catalog:
+the mount's identities are compared with the catalog. Identity can only
+**refuse** a mount or **add confidence**; it never replaces verify's
+top-level-entries check, which runs after every identity verdict.
 
-- **Volume identities decide first** (`fs_uuid`, `part_uuid`,
-  `volume_serial`). Disk identities (`wwn`, `disk_serial`) decide only when no
-  volume identity can be compared, because one disk can hold several
-  cataloged partitions.
-- **match**: an identity of the mount belongs to this drive only. Verify then
-  skips its top-level-entries check: a drive that is proven to be the right
-  one gets its missing files reported instead of being refused.
-- **other_drive**: an identity of the mount belongs to another drive. Verify
-  and a rescan refuse ("is not drive X"); a new scan refuses ("is already
-  cataloged as drive X; rescan it with --drive").
-- **mismatch**: the drive has recorded identities of a kind the mount also
-  reports, and none match. Verify and a rescan refuse.
+- **Volume identities** (`fs_uuid`, `part_uuid`, `volume_serial`) can match a
+  drive or point at another one:
+  - **match**: an identity of the mount belongs to this drive only.
+  - **other_drive**: an identity of the mount belongs to another drive.
+    Verify and a rescan refuse ("is not drive X"); a new scan refuses ("is
+    already cataloged as drive X; rescan it with --drive").
+  - **mismatch**: the drive recorded a volume identity of a kind the mount
+    also reports, and none match. Verify and a rescan refuse.
+- **Disk identities** (`wwn`, `disk_serial`) can only refuse: when the drive
+  recorded values of a disk kind the mount also reports and none is the
+  mount's, the verdict is **mismatch**, even if a UUID matched. That is how a
+  `dd`/Clonezilla clone, which carries the original's UUIDs on another disk,
+  is told apart. Disk identities never match and never point at another
+  drive, because one disk can hold several cataloged partitions and some USB
+  adapters report one serial for every disk.
 - **unknown**: nothing comparable (no identity recorded yet, a label only, an
-  unsupported system, a folder rather than a mount point). Verify falls back
-  to the top-level-entries check; scans proceed.
+  unsupported system, not a whole-filesystem mount point). Scans proceed.
 
-`--force-identity` (on `scan` and `verify`, `force_identity` in the scan API)
-proceeds anyway. Verify still applies the top-level-entries check when the
-identity did not match.
+Overriding a refusal: `--force-identity` on `scan` and `verify`, or
+`"force_identity": true` in the scan API. A forced run never records the
+mount's identities, so it cannot teach a drive another disk's identity.
+Moving a drive to an enclosure that reports a different WWN or serial
+therefore needs `--force-identity` on every run.
+There is no command yet to replace a drive's recorded identity.
 
 ## Conflicts
 
-The same value recorded on two drives is a **conflict**: a disk cloned with
-`dd` (same filesystem and partition UUIDs), or a cheap USB adapter that
-reports one serial for every disk behind it. ColdShelf never merges drives.
-A conflicting value is shown in `coldshelf identity`, in the API and, in the
-alarm colour, in the drive page of the web UI, and it is never used to decide
-which drive is mounted. The other identities (for example the clone's own
-disk WWN) still tell the copies apart.
-
-The usual way a conflict appears: you scan a clone as a new drive, ColdShelf
-refuses because the clone carries the original's UUID, and you rerun the scan
-with `--force-identity`.
+The same volume identity recorded on two drives is a **conflict** (a clone).
+ColdShelf never merges drives. A conflicting value is shown in
+`coldshelf identity`, in the API (`"conflict": true`) and, in the alarm
+colour, in the drive page of the web UI, and it is never used to decide which
+drive is mounted. A disk identity shared by two drives (two partitions of one
+disk) is shown as "same disk as" and is not a conflict.
 
 ## Commands
 
@@ -80,4 +86,6 @@ Identities are fork tables: `import-catalog` does not copy them, and the next
 successful scan or verify on the importing computer records them again.
 
 `COLDSHELF_DEVICE_ROOT` replaces `/` for `/proc`, `/sys` and `/dev` when
-reading identities on Linux. It exists for tests; leave it unset.
+reading identities on Linux. It exists for tests; when it is set, every
+identity read prints a warning on stderr. A failure to read an identity also
+prints a one-line warning, and the check falls back to "unknown".

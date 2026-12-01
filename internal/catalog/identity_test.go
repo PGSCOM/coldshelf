@@ -5,6 +5,7 @@ import (
 	"errors"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/CAOShurong/coldshelf/internal/catalog"
@@ -128,8 +129,21 @@ func TestCheckIdentityVerdicts(t *testing.T) {
 	record(t, db, b, wwnB, uuidB, labelX)
 
 	checkVerdict(t, db, a, []device.Identity{wwnA, uuidA}, catalog.IdentityMatch)
-	// A's filesystem in a new enclosure: the volume decides.
-	checkVerdict(t, db, a, []device.Identity{{Kind: device.WWN, Value: "0xnew"}, uuidA}, catalog.IdentityMatch)
+	// No disk identity visible (a USB bridge hiding it): the volume decides.
+	checkVerdict(t, db, a, []device.Identity{uuidA}, catalog.IdentityMatch)
+	// A dd clone of A: A's UUID on another disk. The disk contradicts.
+	clone := checkVerdict(t, db, a, []device.Identity{{Kind: device.WWN, Value: "0xclone"}, uuidA}, catalog.IdentityMismatch)
+	if clone.DiskMismatch != device.WWN {
+		t.Fatalf("clone check: %#v", clone)
+	}
+	if err := clone.Err("A", "/mnt/x"); !errors.Is(err, catalog.ErrIdentityRefused) || !strings.Contains(err.Error(), "clone") || !strings.Contains(err.Error(), `"force_identity": true (API)`) {
+		t.Fatalf("clone refusal: %v", err)
+	}
+	// Disk identities alone never match: only a contradiction counts.
+	checkVerdict(t, db, a, []device.Identity{wwnA}, catalog.IdentityUnknown)
+	checkVerdict(t, db, a, []device.Identity{{Kind: device.WWN, Value: "0xclone"}}, catalog.IdentityMismatch)
+	// A disk kind A never recorded cannot contradict.
+	checkVerdict(t, db, a, []device.Identity{{Kind: device.DiskSerial, Value: "usb-X"}, uuidA}, catalog.IdentityMatch)
 	// B mounted where A was expected.
 	other := checkVerdict(t, db, a, []device.Identity{wwnB, uuidB}, catalog.IdentityOtherDrive)
 	if len(other.OtherDrives) != 1 || other.OtherDrives[0].ID != b {
@@ -165,8 +179,8 @@ func TestCheckIdentityNewDrive(t *testing.T) {
 	}
 	// Another partition (or a reformat) of A's disk is a new volume.
 	checkVerdict(t, db, "", []device.Identity{wwnA, uuidB}, catalog.IdentityUnknown)
-	// Without volume identities the disk decides.
-	checkVerdict(t, db, "", []device.Identity{wwnA}, catalog.IdentityOtherDrive)
+	// Disk identities never point at another drive: it may be a partition.
+	checkVerdict(t, db, "", []device.Identity{wwnA}, catalog.IdentityUnknown)
 	checkVerdict(t, db, "", []device.Identity{wwnB, uuidB}, catalog.IdentityUnknown)
 }
 
@@ -179,6 +193,13 @@ func TestCheckIdentityPartitionsOfOneDisk(t *testing.T) {
 	// The shared disk never makes P2's partition look like P1.
 	checkVerdict(t, db, p1, []device.Identity{wwnA, uuidB}, catalog.IdentityOtherDrive)
 	checkVerdict(t, db, p1, []device.Identity{wwnA, uuidA}, catalog.IdentityMatch)
+	// Without volume identities a partition of the same disk is unknown.
+	checkVerdict(t, db, p1, []device.Identity{wwnA}, catalog.IdentityUnknown)
+	// Sharing a disk is not a conflict.
+	stored, err := db.DriveIdentities(context.Background(), p1)
+	if err != nil || len(stored) != 2 || stored[0].Kind != device.WWN || len(stored[0].SharedWith) != 1 || stored[0].Conflict || stored[1].Conflict {
+		t.Fatalf("partitions of one disk: %#v, %v", stored, err)
+	}
 }
 
 func TestCloneConflictIsReportedAndNeverDecides(t *testing.T) {
@@ -197,7 +218,7 @@ func TestCloneConflictIsReportedAndNeverDecides(t *testing.T) {
 	}
 	var conflicts []string
 	for _, item := range stored {
-		if len(item.SharedWith) > 0 {
+		if item.Conflict {
 			if item.SharedWith[0].ID != clone || item.SharedWith[0].Name != "Clone" {
 				t.Fatalf("shared with: %#v", item.SharedWith)
 			}
@@ -207,12 +228,12 @@ func TestCloneConflictIsReportedAndNeverDecides(t *testing.T) {
 	if !slices.Equal(conflicts, []string{device.FSUUID, device.PartUUID}) || stored[0].Kind != device.WWN || !stored[0].Strong {
 		t.Fatalf("stored identities: %#v", stored)
 	}
-	// The shared UUIDs are ignored; the disk tells the copies apart.
-	check := checkVerdict(t, db, original, []device.Identity{wwnA, uuidA, part}, catalog.IdentityMatch)
+	// The shared UUIDs are ignored; the disk can only refuse the copy.
+	check := checkVerdict(t, db, original, []device.Identity{wwnA, uuidA, part}, catalog.IdentityUnknown)
 	if len(check.Ignored) != 2 {
 		t.Fatalf("ignored: %#v", check.Ignored)
 	}
-	checkVerdict(t, db, original, []device.Identity{wwnB, uuidA, part}, catalog.IdentityOtherDrive)
+	checkVerdict(t, db, original, []device.Identity{wwnB, uuidA, part}, catalog.IdentityMismatch)
 	// Only the shared UUIDs visible (no disk identity): unknown, never a match.
 	checkVerdict(t, db, original, []device.Identity{uuidA, part}, catalog.IdentityUnknown)
 	// A third copy scanned as new must be refused: it looks like both.

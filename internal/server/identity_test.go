@@ -50,7 +50,7 @@ func TestDriveIdentityEndpoint(t *testing.T) {
 	if err := json.Unmarshal(response.Body.Bytes(), &report); err != nil || response.Code != http.StatusOK {
 		t.Fatalf("identity: %d %s %v", response.Code, response.Body.String(), err)
 	}
-	if report.DriveID != original.ID || len(report.Stored) != 2 || report.Conflicts != 1 ||
+	if report.DriveID != original.ID || len(report.Stored) != 2 || report.Conflicts != 1 || !report.Stored[1].Conflict ||
 		report.Stored[0].Kind != device.WWN || report.Stored[1].SharedWith[0].Name != "Clone" {
 		t.Fatalf("identity report: %#v", report)
 	}

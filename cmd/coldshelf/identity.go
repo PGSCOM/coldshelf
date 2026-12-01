@@ -68,7 +68,7 @@ func identityCommand(args []string, stdout, stderr io.Writer) error {
 		Check     *catalog.IdentityCheck   `json:"check,omitempty"`
 	}{Drive: catalog.DriveRef{ID: drive.ID, Name: drive.Name}, Stored: stored}
 	for _, item := range stored {
-		if len(item.SharedWith) > 0 {
+		if item.Conflict {
 			report.Conflicts++
 		}
 	}
@@ -109,12 +109,15 @@ func printIdentity(w io.Writer, drive catalog.Drive, stored []catalog.StoredIden
 		if !item.Strong {
 			note += ", a hint only"
 		}
-		if len(item.SharedWith) > 0 {
-			var names []string
-			for _, other := range item.SharedWith {
-				names = append(names, fmt.Sprintf("%q (%s)", other.Name, other.ID))
-			}
-			note += "; CONFLICT: also recorded on " + strings.Join(names, ", ") + ", so it never decides"
+		var names []string
+		for _, other := range item.SharedWith {
+			names = append(names, fmt.Sprintf("%q (%s)", other.Name, other.ID))
+		}
+		switch {
+		case item.Conflict:
+			note += "; CONFLICT: also recorded on " + strings.Join(names, ", ") + " (a clone?), so it never decides"
+		case len(names) > 0:
+			note += "; same disk as " + strings.Join(names, ", ")
 		}
 		fmt.Fprintf(w, "  %-14s %s  %s\n", item.Kind, item.Value, note)
 	}
@@ -130,9 +133,9 @@ func printIdentity(w io.Writer, drive catalog.Drive, stored []catalog.StoredIden
 	}
 	switch check.Verdict {
 	case catalog.IdentityMatch:
-		fmt.Fprintf(w, "Verdict: match; this mount is %s.\n", drive.Name)
+		fmt.Fprintf(w, "Verdict: match; this mount is %s (verify still checks its top-level entries).\n", drive.Name)
 	case catalog.IdentityUnknown:
-		fmt.Fprintln(w, "Verdict: unknown; nothing comparable, so verify checks the top-level entries instead.")
+		fmt.Fprintln(w, "Verdict: unknown; nothing comparable, so verify relies on its top-level entries check.")
 	default:
 		fmt.Fprintf(w, "Verdict: %s; %v\n", check.Verdict, check.Err(drive.Name, mount))
 	}
@@ -143,10 +146,7 @@ func printIdentity(w io.Writer, drive catalog.Drive, stored []catalog.StoredIden
 // drive (drive.ID set), when it is not that drive's. It returns the
 // identities to record once the scan succeeds.
 func checkMountIdentity(ctx context.Context, c *catalog.Catalog, drive catalog.Drive, mount string, force bool, stderr io.Writer) ([]device.Identity, error) {
-	ids, err := device.Identify(mount)
-	if err != nil {
-		fmt.Fprintf(stderr, "Warning: could not read the physical identity of %s: %v\n", mount, err)
-	}
+	ids, _ := identifyWarning(stderr)(mount)
 	check, err := c.CheckIdentity(ctx, drive.ID, ids)
 	if err != nil {
 		return nil, err
@@ -158,6 +158,18 @@ func checkMountIdentity(ctx context.Context, c *catalog.Catalog, drive catalog.D
 		fmt.Fprintf(stderr, "Warning: %v\nContinuing because of --force-identity.\n", err)
 	}
 	return ids, nil
+}
+
+// identifyWarning is device.Identify with a one-line warning when the
+// identity cannot be read: the check then falls back to "unknown".
+func identifyWarning(stderr io.Writer) func(string) ([]device.Identity, error) {
+	return func(mount string) ([]device.Identity, error) {
+		ids, err := device.Identify(mount)
+		if err != nil {
+			fmt.Fprintf(stderr, "Warning: could not read the physical identity of %s: %v\n", mount, err)
+		}
+		return ids, err
+	}
 }
 
 func recordMountIdentity(c *catalog.Catalog, driveID string, ids []device.Identity, stderr io.Writer) {

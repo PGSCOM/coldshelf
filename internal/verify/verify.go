@@ -63,7 +63,8 @@ type Options struct {
 	// OnFile, when set, is called after every processed file.
 	OnFile func(Progress)
 	// ForceIdentity verifies even if the mount's physical identity says it is
-	// another drive (the top-level entries check still applies).
+	// another drive. The top-level entries check still applies, and the
+	// mount's identities are not recorded.
 	ForceIdentity bool
 	// Identify reads the mount's physical identity; nil means device.Identify.
 	Identify func(mount string) ([]device.Identity, error)
@@ -140,7 +141,8 @@ func Run(ctx context.Context, c *catalog.Catalog, driveID string, options Option
 		return catalog.VerifyRun{}, fmt.Errorf("%w: snapshot %d of drive %s has no full SHA-256 hashes, so nothing can be verified; rescan it with --hash full, or import it with --trust-full-hashes",
 			ErrRefused, run.SnapshotID, drive.Name)
 	}
-	// Physical identity first; only a match replaces the content heuristic.
+	// Physical identity can only refuse or add confidence: the content check
+	// below runs even after a match (defense in depth).
 	identify := options.Identify
 	if identify == nil {
 		identify = device.Identify
@@ -153,10 +155,8 @@ func Run(ctx context.Context, c *catalog.Catalog, driveID string, options Option
 	if err := check.Err(drive.Name, mount); err != nil && !options.ForceIdentity {
 		return catalog.VerifyRun{}, fmt.Errorf("%w: %w", ErrRefused, err)
 	}
-	if check.Verdict != catalog.IdentityMatch {
-		if err := looksLikeDrive(ctx, c, root, run.SnapshotID, drive.Name, mount); err != nil {
-			return catalog.VerifyRun{}, err
-		}
+	if err := looksLikeDrive(ctx, c, root, run.SnapshotID, drive.Name, mount); err != nil {
+		return catalog.VerifyRun{}, err
 	}
 	if options.Resume {
 		if err := c.ResumeVerifyRun(ctx, run.ID, mount); err != nil {
@@ -169,7 +169,7 @@ func Run(ctx context.Context, c *catalog.Catalog, driveID string, options Option
 	v := &verifier{catalog: c, options: options, mount: mount, rootInfo: rootInfo, root: root,
 		run: run, lastPath: run.LastPath, saved: time.Now()}
 	run, err = v.loop(ctx)
-	if err == nil {
+	if err == nil && !options.ForceIdentity {
 		// ponytail: best effort; a busy catalog skips it and the next
 		// successful scan or verify records the identities.
 		_ = c.RecordIdentities(context.Background(), drive.ID, identities)
@@ -182,8 +182,7 @@ func Run(ctx context.Context, c *catalog.Catalog, driveID string, options Option
 // OS artefacts (lost+found, recycle bins, ...) exist on almost every volume, so
 // they only count when the snapshot has nothing else at the top level.
 func looksLikeDrive(ctx context.Context, c *catalog.Catalog, root *os.Root, snapshotID int64, driveName, mount string) error {
-	// ponytail: samples the first 1000 top-level entries; a physical identity
-	// match skips this heuristic.
+	// ponytail: samples the first 1000 top-level entries.
 	entries, err := c.ListEntries(ctx, snapshotID, "", 1000, 0)
 	if err != nil {
 		return err

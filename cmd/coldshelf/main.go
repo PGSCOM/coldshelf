@@ -302,7 +302,9 @@ func scanCommand(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 	completed = true
-	recordMountIdentity(c, drive.ID, identities, stderr)
+	if !*forceIdentity {
+		recordMountIdentity(c, drive.ID, identities, stderr)
+	}
 	if *jsonOutput {
 		return json.NewEncoder(stdout).Encode(struct {
 			Drive    catalog.Drive    `json:"drive"`
@@ -345,7 +347,7 @@ func verifyCommand(args []string, stdout, stderr io.Writer) error {
 	started := time.Now()
 	var reported time.Time
 	var last verify.Progress
-	run, runErr := verify.Run(ctx, c, drive.ID, verify.Options{Mount: *mount, Resume: *resume, ForceIdentity: *forceIdentity, OnFile: func(progress verify.Progress) {
+	run, runErr := verify.Run(ctx, c, drive.ID, verify.Options{Mount: *mount, Resume: *resume, ForceIdentity: *forceIdentity, Identify: identifyWarning(stderr), OnFile: func(progress verify.Progress) {
 		last = progress
 		if !*jsonOutput && time.Since(reported) >= 250*time.Millisecond {
 			reported = time.Now()

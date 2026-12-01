@@ -29,6 +29,20 @@ func Identify(mount string) ([]Identity, error) {
 	if !strings.EqualFold(strings.TrimRight(root, `\`), strings.TrimRight(abs, `\`)) {
 		return nil, nil
 	}
+	var dosTarget string
+	if len(root) >= 2 && root[1] == ':' {
+		letter, err := windows.UTF16PtrFromString(root[:2])
+		if err != nil {
+			return nil, err
+		}
+		target := make([]uint16, windows.MAX_PATH+1)
+		if n, err := windows.QueryDosDevice(letter, &target[0], uint32(len(target))); err == nil && n > 0 {
+			dosTarget = windows.UTF16ToString(target)
+		}
+	}
+	if !windowsLocalVolume(root, windows.GetDriveType(&volume[0]), dosTarget) {
+		return nil, nil // network share or subst letter: not this drive's own volume
+	}
 	var serial uint32
 	label := make([]uint16, windows.MAX_PATH+1)
 	if err := windows.GetVolumeInformation(&volume[0], &label[0], uint32(len(label)), &serial, nil, nil, nil, 0); err != nil {

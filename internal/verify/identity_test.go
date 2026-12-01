@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/CAOShurong/coldshelf/internal/catalog"
@@ -51,6 +52,10 @@ func TestVerifyRecordsIdentityAndRefusesAMismatchUnlessForced(t *testing.T) {
 	if run, err := f.verify(t, verify.Options{Identify: identifyAs(otherUUID), ForceIdentity: true}); err != nil || run.Status != "complete" {
 		t.Fatalf("forced verify: %#v, %v", run, err)
 	}
+	// A forced run never teaches the drive the other mount's identity.
+	if stored, err := f.c.DriveIdentities(ctx, f.drive.ID); err != nil || len(stored) != 1 {
+		t.Fatalf("a forced verify recorded identities: %#v, %v", stored, err)
+	}
 	if after := treeState(t, f.root); !reflect.DeepEqual(after, before) {
 		t.Fatal("verify changed the source tree")
 	}
@@ -77,7 +82,7 @@ func TestVerifyRefusesAnotherDrivesIdentity(t *testing.T) {
 	}
 }
 
-func TestIdentityMatchReplacesTheTopLevelCheck(t *testing.T) {
+func TestIdentityMatchNeverSkipsTheTopLevelCheck(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	f := newFixtureWith(t, "f1.txt", "f2.txt", "f3.txt")
@@ -89,14 +94,13 @@ func TestIdentityMatchReplacesTheTopLevelCheck(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// Unknown identity: the Phase 1 check refuses an empty-looking mount.
-	if _, err := f.verify(t, verify.Options{Identify: identifyAs()}); !errors.Is(err, verify.ErrRefused) {
-		t.Fatalf("unknown identity skipped the top-level check: %v", err)
-	}
-	// Proven identity: the drive really lost its files, so report them.
-	run, err := f.verify(t, verify.Options{Identify: identifyAs(archiveUUID)})
-	if err != nil || run.FilesMissing != 3 {
-		t.Fatalf("identified drive: %#v, %v", run, err)
+	// Defense in depth: a match adds confidence, it never replaces the
+	// content check (a bind mount or a clone can carry the right UUID).
+	for _, ids := range [][]device.Identity{nil, {archiveUUID}} {
+		_, err := f.verify(t, verify.Options{Identify: identifyAs(ids...)})
+		if !errors.Is(err, verify.ErrRefused) || !strings.Contains(err.Error(), "does not look like drive") {
+			t.Fatalf("identity %v skipped the top-level check: %v", ids, err)
+		}
 	}
 	// A forced mismatch still keeps the top-level check.
 	if _, err := f.verify(t, verify.Options{Identify: identifyAs(otherUUID), ForceIdentity: true}); !errors.Is(err, verify.ErrRefused) || errors.Is(err, catalog.ErrIdentityRefused) {
@@ -113,5 +117,26 @@ func TestUnreadableIdentityFallsBackToTheTopLevelCheck(t *testing.T) {
 	}
 	if _, err := f.verify(t, verify.Options{Identify: failing, Mount: t.TempDir()}); !errors.Is(err, verify.ErrRefused) {
 		t.Fatalf("wrong mount with unreadable identity: %v", err)
+	}
+}
+
+func TestVerifyRefusesACloneOnAnotherDisk(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newFixture(t)
+	original := device.Identity{Kind: device.WWN, Value: "0xoriginal"}
+	if err := f.c.RecordIdentities(ctx, f.drive.ID, []device.Identity{archiveUUID, original}); err != nil {
+		t.Fatal(err)
+	}
+	// dd clone: same filesystem UUID and files, different disk.
+	clone := identifyAs(archiveUUID, device.Identity{Kind: device.WWN, Value: "0xclone"})
+	if _, err := f.verify(t, verify.Options{Identify: clone}); !errors.Is(err, catalog.ErrIdentityRefused) {
+		t.Fatalf("clone on another disk: %v", err)
+	}
+	if runs := f.runs(t); len(runs) != 0 {
+		t.Fatalf("refusal created runs: %#v", runs)
+	}
+	if _, err := f.verify(t, verify.Options{Identify: identifyAs(archiveUUID, original)}); err != nil {
+		t.Fatalf("original disk: %v", err)
 	}
 }
