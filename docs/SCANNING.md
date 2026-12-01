@@ -82,7 +82,14 @@ A failed snapshot never keeps entries: they are deleted in batches when it
 fails, or by the next scan of the drive (after a 30-day expiry, or when an
 upstream binary marked it failed). Its read errors are kept for `coldshelf
 errors`. An upstream binary marks any `scanning` snapshot older than 24 hours
-failed when it opens the catalog; such a scan can no longer be resumed.
+failed when it opens the catalog; such a scan can no longer be resumed, and a
+fork scan still running at that moment ends with "snapshot no longer scanning"
+and its partial entries are dropped. Do not open the catalog with an upstream
+binary while a scan older than 24 hours is running.
+
+One exception to "counters equal a clean scan": a drive with more than 10,000
+read errors keeps only the first 10,000 in `coldshelf errors`, and the count of
+the errors beyond that cap can grow on each resume.
 
 ## One reader per drive
 

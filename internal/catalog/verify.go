@@ -216,29 +216,40 @@ func (c *Catalog) HasFullHashes(ctx context.Context, snapshotID int64) (bool, er
 // clears its stop reason and records the mount it now reads. A running run
 // with a recent heartbeat belongs to a live process: ErrVerifyBusy.
 func (c *Catalog) ResumeVerifyRun(ctx context.Context, id int64, mountPath string) error {
-	now := time.Now().Unix()
-	if run, err := c.GetVerifyRun(ctx, id); err != nil {
-		return err
-	} else if err := restoreHoldsDrive(ctx, c.db, run.DriveID, now); err != nil {
-		return err
-	} else if err := scanHoldsDrive(ctx, c.db, run.DriveID, now, ErrVerifyBusy); err != nil {
-		return err
-	}
-	oldest, newest := staleBounds(now)
-	result, err := c.db.ExecContext(ctx, `UPDATE verify_runs SET status='running', failure='', mount_path=?, updated_at=?
-		WHERE id=? AND (status='interrupted' OR (status='running' AND `+staleHeartbeat+`))
-		AND id=(SELECT MAX(id) FROM verify_runs AS newer WHERE newer.drive_id=verify_runs.drive_id)`,
-		mountPath, now, id, oldest, newest)
+	run, err := c.GetVerifyRun(ctx, id)
 	if err != nil {
-		return busyError(fmt.Errorf("resume verification: %w", err))
+		return err
 	}
-	if changed, err := result.RowsAffected(); err != nil || changed != 1 {
-		if run, err := c.GetVerifyRun(ctx, id); err == nil && run.Status == "running" {
-			return verifyBusyError(id, run.UpdatedAt.Unix(), now)
+	return c.inTx(ctx, "verification resume", func(ctx context.Context, tx *sql.Tx) error {
+		now := time.Now().Unix()
+		oldest, newest := staleBounds(now)
+		// Writing first takes the write lock, so the drive checks below
+		// cannot race with a scan or restore claiming the drive; the
+		// heartbeat touch is overwritten by the real update.
+		if _, err := tx.ExecContext(ctx, `UPDATE verify_runs SET updated_at=updated_at WHERE id=?`, id); err != nil {
+			return busyError(fmt.Errorf("resume verification: %w", err))
 		}
-		return fmt.Errorf("verification run %d can no longer be resumed", id)
-	}
-	return nil
+		if err := restoreHoldsDrive(ctx, tx, run.DriveID, now); err != nil {
+			return err
+		}
+		if err := scanHoldsDrive(ctx, tx, run.DriveID, now, ErrVerifyBusy); err != nil {
+			return err
+		}
+		result, err := tx.ExecContext(ctx, `UPDATE verify_runs SET status='running', failure='', mount_path=?, updated_at=?
+			WHERE id=? AND (status='interrupted' OR (status='running' AND `+staleHeartbeat+`))
+			AND id=(SELECT MAX(id) FROM verify_runs AS newer WHERE newer.drive_id=verify_runs.drive_id)`,
+			mountPath, now, id, oldest, newest)
+		if err != nil {
+			return busyError(fmt.Errorf("resume verification: %w", err))
+		}
+		if changed, err := result.RowsAffected(); err != nil || changed != 1 {
+			if run, err := c.GetVerifyRun(ctx, id); err == nil && run.Status == "running" {
+				return verifyBusyError(id, run.UpdatedAt.Unix(), now)
+			}
+			return fmt.Errorf("verification run %d can no longer be resumed", id)
+		}
+		return nil
+	})
 }
 
 // restoreHoldsDrive refuses (ErrVerifyBusy) while a live restore reads the

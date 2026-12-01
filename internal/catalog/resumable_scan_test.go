@@ -321,3 +321,65 @@ func TestRecoveryKeepsInterruptedScansResumableForThirtyDays(t *testing.T) {
 		t.Fatalf("expired scan entries kept: %d, %v", left, err)
 	}
 }
+
+func TestResumeVerifyRefusedWhileScanHoldsDrive(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "catalog.db")
+	db := openCatalog(t, path)
+	drive := newDrive(t, db, "Old", file("a.txt", "", 1))
+	run, err := db.StartVerifyRun(ctx, drive.ID, 1, "/mnt/old")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := openRaw(t, path).Exec(`UPDATE verify_runs SET status='interrupted' WHERE id=?`, run.ID); err != nil {
+		t.Fatal(err)
+	}
+	writer, err := db.StartScan(ctx, drive.ID, "/mnt/old", catalog.ScanOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Fail(nil)
+	if err := db.ResumeVerifyRun(ctx, run.ID, "/mnt/old"); !errors.Is(err, catalog.ErrVerifyBusy) {
+		t.Fatalf("resume verify during a scan: %v", err)
+	}
+	if got, err := db.GetVerifyRun(ctx, run.ID); err != nil || got.Status != "interrupted" {
+		t.Fatalf("refused resume changed the run: %#v, %v", got, err)
+	}
+}
+
+func TestFailAfterTakeoverLeavesLiveScanAlone(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "catalog.db")
+	db := openCatalog(t, path)
+	drive := newDrive(t, db, "Old", file("a.txt", "", 1))
+	options := catalog.ScanOptions{BatchRows: 1}
+	old, err := db.StartScan(ctx, drive.ID, "/mnt/old", options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := openRaw(t, path)
+	if _, err := raw.Exec(`UPDATE scan_runs SET updated_at=unixepoch()-86400 WHERE snapshot_id=?`, old.ID()); err != nil {
+		t.Fatal(err)
+	}
+	live, err := db.ResumeScan(ctx, drive.ID, "/mnt/old", options)
+	if err != nil || live.ID() != old.ID() {
+		t.Fatalf("takeover: %v", err)
+	}
+	defer live.Interrupt(nil)
+	old.AddError("zombie.txt", "stat", errors.New("late error"))
+	if err := old.Fail(errors.New("zombie failed")); err != nil {
+		t.Fatal(err)
+	}
+	var status string
+	var events, stored int
+	if err := raw.QueryRow(`SELECT status FROM snapshots WHERE id=?`, live.ID()).Scan(&status); err != nil || status != "scanning" {
+		t.Fatalf("snapshot after zombie Fail: %q, %v", status, err)
+	}
+	raw.QueryRow(`SELECT COUNT(*) FROM drive_events WHERE detail LIKE '%zombie failed%'`).Scan(&events)
+	raw.QueryRow(`SELECT COUNT(*) FROM scan_errors WHERE snapshot_id=?`, live.ID()).Scan(&stored)
+	if events != 0 || stored != 0 {
+		t.Fatalf("zombie wrote %d events and %d errors into the live scan", events, stored)
+	}
+}

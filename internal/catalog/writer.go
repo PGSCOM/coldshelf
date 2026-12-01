@@ -521,17 +521,27 @@ func (w *SnapshotWriter) Fail(cause error) error {
 		failure = cause.Error()
 	}
 	ctx := context.Background()
+	owned := false
 	err := w.catalog.inTx(ctx, "scan failure", func(ctx context.Context, tx *sql.Tx) error {
 		now := time.Now().Unix()
 		// Only the owner may fail the scan: after a takeover, the snapshot
 		// belongs to the process that resumed it.
-		if _, err := tx.ExecContext(ctx, `UPDATE snapshots SET status='failed', completed_at=?, failure=? WHERE id=? AND status='scanning'
-			AND EXISTS(SELECT 1 FROM scan_runs WHERE snapshot_id=? AND owner=?)`, now, failure, w.snapshotID, w.snapshotID, w.owner); err != nil {
+		result, err := tx.ExecContext(ctx, `UPDATE snapshots SET status='failed', completed_at=?, failure=? WHERE id=? AND status='scanning'
+			AND EXISTS(SELECT 1 FROM scan_runs WHERE snapshot_id=? AND owner=?)`, now, failure, w.snapshotID, w.snapshotID, w.owner)
+		if err != nil {
 			return fmt.Errorf("mark snapshot failed: %w", err)
 		}
-		_, err := tx.ExecContext(ctx, `UPDATE scan_runs SET status='failed', updated_at=? WHERE snapshot_id=? AND owner=?`, now, w.snapshotID, w.owner)
+		changed, err := result.RowsAffected()
+		owned = err == nil && changed == 1
+		_, err = tx.ExecContext(ctx, `UPDATE scan_runs SET status='failed', updated_at=? WHERE snapshot_id=? AND owner=?`, now, w.snapshotID, w.owner)
 		return err
 	})
+	if err == nil && !owned {
+		// Another process resumed (or ended) this scan: leave its snapshot,
+		// events and errors alone.
+		w.pending, w.pendingErrors = nil, nil
+		return nil
+	}
 	_ = w.catalog.RecordDriveEvent(ctx, w.driveID, EventScanned,
 		fmt.Sprintf("Snapshot %d failed: %s", w.snapshotID, failure),
 		map[string]any{"snapshot_id": w.snapshotID, "status": "failed", "failure": failure, "errors": w.errorCount})
