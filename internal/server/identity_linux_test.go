@@ -47,7 +47,7 @@ func TestScanJobChecksAndRecordsIdentity(t *testing.T) {
 		if response.Code != http.StatusAccepted {
 			return response.Code, response.Body.String()
 		}
-		var job server.ScanJob
+		var job server.Job
 		if err := json.Unmarshal(response.Body.Bytes(), &job); err != nil {
 			t.Fatal(err)
 		}
@@ -91,10 +91,10 @@ func TestScanJobChecksAndRecordsIdentity(t *testing.T) {
 	}
 }
 
-func srvJob(t *testing.T, srv *server.Server, id string) (server.ScanJob, error) {
+func srvJob(t *testing.T, srv *server.Server, id string) (server.Job, error) {
 	t.Helper()
 	response := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "http://localhost/api/jobs/"+id, nil))
-	var job server.ScanJob
+	var job server.Job
 	return job, json.Unmarshal(response.Body.Bytes(), &job)
 }

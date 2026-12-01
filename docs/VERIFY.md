@@ -56,8 +56,35 @@ snapshot has nothing else at the top level. Otherwise verify refuses, lists a
 few absent names, and records nothing. If you reorganised the top level since
 the last scan, rescan first.
 
-Progress (files checked and bytes read) goes to stderr; `--json` prints the
+Progress (files checked and bytes read, against the reference's file count
+and the size of its fully hashed files) goes to stderr; `--json` prints the
 run and its results instead of the summary.
+
+`--max-rate RATE` caps reads at RATE bytes per second, for example `50M`,
+`1G` or `800KiB/s` (K, M, G, T are powers of 1000; Ki, Mi, Gi, Ti powers of
+1024; the minimum is `1Ki`). It leaves bandwidth for other work on the same
+disk or USB bus. `coldshelf scan --max-rate` limits hashing the same way.
+
+### From the web UI
+
+The drive view of `coldshelf serve` has a **Mounted at** field and a
+**Verify drive** button (**Resume verification** when the latest run was
+interrupted, with **Start a new run** beside it). The same checks as the CLI
+run before anything is read, and a refusal is shown under the field. While it
+runs, the view shows the file being read, files and bytes checked, and a
+**Stop** button: the run ends interrupted and can be resumed later. Stopping
+the server interrupts a running verification the same way.
+
+The API behind it, loopback only like the rest:
+
+| Request | Effect |
+|---|---|
+| `POST /api/drives/{id}/verifications` with `{"mount_path": "/mnt/a", "resume": false, "max_rate": "50M"}` | 202 and a job; 400 if refused (wrong mount, nothing to resume, no full hashes); 409 if the drive is already being verified or a scan is running |
+| `GET /api/jobs`, `GET /api/jobs/{id}` | Jobs of this server process; a verify job carries `run_id` and `verify` progress (`files`, `bytes`, `prior_files`, `prior_bytes`, `total_files`, `total_bytes`) |
+| `POST /api/jobs/{id}/cancel` | Stops a scan (it ends `failed` and never replaces the latest snapshot) or a verification (it ends `interrupted`) |
+
+The server runs one scan at a time and no verification while a scan runs: a
+scan holds the catalog's write lock until it finishes.
 
 | Outcome | Meaning | Recorded |
 |---|---|---|
@@ -93,16 +120,28 @@ running or interrupted; once a newer run exists, older ones are never resumed.
 A resumed run checks the mount again, continues after its last committed path
 and uses the same reference snapshot it started with (verify warns when the
 drive has a newer snapshot). The totals of an interrupted and resumed run
-equal those of an uninterrupted one. Starting a new run without `--resume`
-marks an older running run of the same drive as interrupted.
+equal those of an uninterrupted one.
 
 If a batch cannot be committed (for example, a scan holds the catalog's write
 lock), verify stops; the run keeps its last committed state and can be
 resumed later.
 
-Do not run two verifies of the same drive at the same time: there is no
-process lock yet. A process whose run was finished or replaced by another one
-stops without changing it.
+### One verify per drive
+
+Only one process verifies a drive at a time, whether it is the CLI, a second
+CLI or `coldshelf serve`. A running verify writes a heartbeat to the catalog
+at least every 30 seconds (each committed batch, and periodically while one
+large file is read). While a drive's running run has a heartbeat newer than
+5 minutes, a new or resumed verify of that drive is refused ("already being
+verified"). A running run without a heartbeat for 5 minutes is treated as
+abandoned (the process was killed or hung): a new run marks it interrupted,
+and `--resume` continues it. If a process that was presumed dead wakes up, it
+notices on its next heartbeat or commit that the run has a new owner and stops
+without writing.
+
+A verify that stopped because it could not commit (see above) leaves its run
+running, so it is refused for up to 5 minutes before `--resume` can take it
+over.
 
 ## File names and Unicode
 

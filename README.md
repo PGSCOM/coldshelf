@@ -93,8 +93,8 @@ ColdShelf never follows symbolic links and never writes to the scanned path. Per
 
 ```text
 coldshelf serve [--db PATH] [--listen 127.0.0.1:4877] [--open]
-coldshelf scan PATH [--name NAME] [--drive ID] [--hash none|quick|full] [--force-identity]
-coldshelf verify DRIVE --path MOUNT [--resume] [--allow-unhashed] [--force-identity] [--json]
+coldshelf scan PATH [--name NAME] [--drive ID] [--hash none|quick|full] [--max-rate RATE] [--force-identity]
+coldshelf verify DRIVE --path MOUNT [--resume] [--max-rate RATE] [--allow-unhashed] [--force-identity] [--json]
 coldshelf search QUERY [--drive ID] [--json]
 coldshelf drives [--json]
 coldshelf diff DRIVE --from SNAPSHOT --to SNAPSHOT [--json]

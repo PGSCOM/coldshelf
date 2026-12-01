@@ -171,13 +171,31 @@ tr.clickable:hover td { background: rgba(215,255,100,.13); }
 .snapshot-errors { grid-column: 1 / -1; margin-top: 0; }
 .snapshot-errors span, .verify-problems span { min-width: 0; overflow-wrap: anywhere; }
 .snapshot-errors small, .verify-problems small { display: block; margin-top: 3px; }
-.verify-summary { margin: -8px 0 24px; }
-.verify-summary p { margin: 0; padding: 0 10px; color: var(--muted); font-size: 12px; }
+.verify-summary { margin: -8px 0 24px; padding: 16px 20px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); }
+.verify-summary p { margin: 0; color: var(--muted); font-size: 12px; }
 .verify-summary p strong { margin-right: 6px; color: var(--ink); }
 .verify-summary p + p { margin-top: 6px; }
 .verify-summary p span { overflow-wrap: anywhere; }
 .verify-summary .identity-conflict { color: var(--rust); font-weight: 700; }
 .verify-problems .diff-item[data-outcome="modified"] strong { color: var(--ink-2); }
+.verify-form { margin-top: 14px; display: flex; flex-wrap: wrap; align-items: end; gap: 10px 16px; }
+.verify-form[hidden], .verify-progress[hidden] { display: none; }
+.verify-mount { flex: 1 1 300px; display: grid; gap: 7px; }
+.verify-mount span { color: var(--muted); font-size: 10px; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; }
+.verify-mount input { width: 100%; height: 42px; border: 1px solid var(--line); border-radius: 9px; padding: 0 12px; background: white; outline: none; font-size: 13px; }
+.verify-mount input:focus { border-color: var(--ink); box-shadow: 0 0 0 3px rgba(215,255,100,.55); }
+.verify-form .text-button { min-height: 42px; }
+.verify-form button:disabled { cursor: progress; opacity: .6; }
+.verify-progress { margin-top: 14px; }
+.verify-progress-head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 14px; color: var(--muted); font-size: 12px; }
+.verify-progress-head span { flex: 1 1 160px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.verify-progress-head strong { flex: none; color: var(--ink); font-variant-numeric: tabular-nums; }
+.verify-progress-row { margin-top: 10px; display: flex; align-items: center; gap: 16px; }
+.verify-progress-row .progress-track { flex: 1; margin-top: 0; }
+.verify-progress-row .text-button:disabled { color: var(--muted); cursor: progress; }
+.progress-track.determinate span { width: 0; animation: none; transition: width .4s ease; }
+.verify-summary .verify-message { margin-top: 12px; color: var(--ink-2); line-height: 1.5; overflow-wrap: anywhere; }
+.verify-summary .verify-message[hidden] { display: none; }
 
 .duplicate-list { margin-top: 35px; display: grid; gap: 14px; }
 .duplicate-group { padding: 20px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); }

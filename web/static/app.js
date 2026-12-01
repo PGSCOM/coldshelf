@@ -5,6 +5,10 @@ const state = {
   currentPath: "",
   snapshots: [],
   searchTimer: null,
+  scanJob: null,
+  verifyJob: null,
+  verifyTimer: null,
+  verifyFormDrive: null,
 };
 
 const $ = (selector) => document.querySelector(selector);
@@ -210,9 +214,12 @@ async function loadVerification() {
   problems.innerHTML = "";
   status.textContent = "Loading…";
   try {
-    const [run] = await api(`/api/drives/${encodeURIComponent(drive.id)}/verifications?limit=1`);
+    const [[run], jobs] = await Promise.all([
+      api(`/api/drives/${encodeURIComponent(drive.id)}/verifications?limit=1`), api("/api/jobs"),
+    ]);
     if (state.selectedDrive !== drive) return;
     status.textContent = verificationSummary(run);
+    showVerifyControls(drive, run, activeVerifyJob(jobs, drive.id));
     if (!run || !problemCount(run)) return;
     const report = await api(`/api/verifications/${encodeURIComponent(run.id)}/results?limit=500`);
     if (state.selectedDrive !== drive) return;
@@ -283,6 +290,132 @@ function verifyProblemsHTML(report) {
   });
   if (report.results.length < report.total) rows.push(`<p class="subtle">Showing ${report.results.length} of ${report.total} problem files.</p>`);
   return rows.join("");
+}
+
+const finishedJobStatuses = ["complete", "failed", "interrupted"];
+
+function isResumable(run) {
+  return Boolean(run) && (run.status === "interrupted" || run.status === "running");
+}
+
+function activeVerifyJob(jobs, driveId) {
+  return jobs.find((job) => job.kind === "verify" && job.drive_id === driveId && !finishedJobStatuses.includes(job.status)) || null;
+}
+
+// verifyProgressView counts what earlier invocations of a resumed run
+// already committed, and measures the bar in bytes when the reference has
+// hashed bytes. percent is null while the totals are unknown.
+function verifyProgressView(job) {
+  const progress = job.verify || {};
+  const files = (progress.prior_files || 0) + (progress.files || 0);
+  const bytes = (progress.prior_bytes || 0) + (progress.bytes || 0);
+  let label = job.status === "queued" ? "Starting…" : "Reading the drive…";
+  if (progress.path) label = `Checking ${progress.path}`;
+  if (job.cancel_requested) label = "Stopping after the current read…";
+  if (!progress.total_files) return { label, count: `${formatCount(files)} files · ${formatBytes(bytes)}`, percent: null };
+  const ratio = progress.total_bytes > 0 ? bytes / progress.total_bytes : files / progress.total_files;
+  return {
+    label,
+    count: `${formatCount(files)} of ${formatCount(progress.total_files)} files · ${formatBytes(bytes)} of ${formatBytes(progress.total_bytes)}`,
+    percent: Math.floor(Math.min(1, ratio) * 100),
+  };
+}
+
+function verifyJobMessage(job) {
+  if (job.status === "complete") return "Verification complete.";
+  if (job.status === "interrupted" && job.cancel_requested) return "Verification stopped. Resume it whenever the drive is mounted.";
+  return `Verification ${job.status}: ${job.error}`;
+}
+
+function showVerifyMessage(text = "") {
+  const message = $("#verify-message");
+  message.textContent = text;
+  message.hidden = !text;
+}
+
+function showVerifyControls(drive, run, job) {
+  clearTimeout(state.verifyTimer);
+  state.verifyJob = job ? job.id : null;
+  $("#verify-form").hidden = Boolean(job);
+  $("#verify-progress").hidden = !job;
+  showVerifyMessage();
+  if (job) {
+    renderVerifyProgress(job);
+    state.verifyTimer = setTimeout(() => pollVerifyJob(job.id, drive), 700);
+    return;
+  }
+  const mount = $("#verify-mount");
+  if (state.verifyFormDrive !== drive.id || !mount.value) mount.value = run?.mount_path || drive.source_path || "";
+  state.verifyFormDrive = drive.id;
+  const resumable = isResumable(run);
+  $("#verify-start").textContent = resumable ? "Resume verification" : "Verify drive";
+  $("#verify-start").dataset.resume = String(resumable);
+  $("#verify-restart").hidden = !resumable;
+}
+
+function renderVerifyProgress(job) {
+  const view = verifyProgressView(job);
+  $("#verify-progress-label").textContent = view.label;
+  $("#verify-progress-count").textContent = view.count;
+  const track = $("#verify-progress-track");
+  track.classList.toggle("determinate", view.percent !== null);
+  if (view.percent === null) track.removeAttribute("aria-valuenow");
+  else track.setAttribute("aria-valuenow", String(view.percent));
+  $("#verify-progress-bar").style.width = view.percent === null ? "" : `${view.percent}%`;
+  const cancel = $("#verify-cancel");
+  cancel.disabled = Boolean(job.cancel_requested);
+  cancel.textContent = job.cancel_requested ? "Stopping…" : "Stop";
+}
+
+async function startVerification(resume) {
+  const drive = state.selectedDrive;
+  const mount = $("#verify-mount");
+  if (!mount.value.trim()) { mount.reportValidity(); return; }
+  const buttons = [$("#verify-start"), $("#verify-restart")];
+  buttons.forEach((button) => { button.disabled = true; });
+  showVerifyMessage();
+  try {
+    const job = await api(`/api/drives/${encodeURIComponent(drive.id)}/verifications`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ mount_path: mount.value.trim(), resume }),
+    });
+    if (state.selectedDrive === drive) showVerifyControls(drive, null, job);
+  } catch (error) {
+    if (state.selectedDrive === drive) showVerifyMessage(`Verification did not start: ${error.message}`);
+  } finally {
+    buttons.forEach((button) => { button.disabled = false; });
+  }
+}
+
+async function pollVerifyJob(id, drive) {
+  if (state.selectedDrive !== drive || state.verifyJob !== id) return;
+  try {
+    const job = await api(`/api/jobs/${encodeURIComponent(id)}`);
+    if (state.selectedDrive !== drive || state.verifyJob !== id) return;
+    if (!finishedJobStatuses.includes(job.status)) {
+      renderVerifyProgress(job);
+      state.verifyTimer = setTimeout(() => pollVerifyJob(id, drive), 700);
+      return;
+    }
+    state.verifyJob = null;
+    showToast(verifyJobMessage(job));
+    await loadVerification();
+    if (job.status !== "complete" && !job.cancel_requested && state.selectedDrive === drive) showVerifyMessage(verifyJobMessage(job));
+  } catch (error) { showToast(`Lost verification status: ${error.message}`); }
+}
+
+async function cancelJob(id) {
+  try {
+    return await api(`/api/jobs/${encodeURIComponent(id)}/cancel`, { method: "POST" });
+  } catch (error) {
+    showToast(`Could not stop the job: ${error.message}`);
+    return null;
+  }
+}
+
+async function cancelVerification() {
+  if (!state.verifyJob) return;
+  const job = await cancelJob(state.verifyJob);
+  if (job && state.verifyJob === job.id) renderVerifyProgress(job);
 }
 
 async function loadEntries(path = "") {
@@ -380,9 +513,23 @@ function openScanDialog(drive = null) {
   $("#scan-location").value = drive?.location || "";
   $("#scan-path").value = drive?.source_path || "";
   $("#scan-name").disabled = Boolean(drive);
-  $("#scan-progress").classList.add("hidden");
-  $("#start-scan").disabled = false;
+  // A scan still running in the background keeps its progress and Stop.
+  $("#scan-progress").classList.toggle("hidden", !state.scanJob);
+  $("#start-scan").disabled = Boolean(state.scanJob);
   dialog.showModal();
+}
+
+function setScanJob(id) {
+  state.scanJob = id;
+  $("#cancel-scan").textContent = id ? "Stop scan" : "Cancel";
+}
+
+async function stopScanOrClose() {
+  if (!state.scanJob) {
+    $("#scan-dialog").close();
+    return;
+  }
+  if (await cancelJob(state.scanJob)) $("#scan-progress-label").textContent = "Stopping the scan…";
 }
 
 async function submitScan(event) {
@@ -399,6 +546,7 @@ async function submitScan(event) {
   $("#scan-progress").classList.remove("hidden");
   try {
     const job = await api("/api/scans", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+    setScanJob(job.id);
     pollJob(job.id);
   } catch (error) {
     $("#start-scan").disabled = false;
@@ -410,8 +558,9 @@ async function submitScan(event) {
 async function pollJob(id) {
   try {
     const job = await api(`/api/jobs/${encodeURIComponent(id)}`);
-    $("#scan-progress-label").textContent = job.progress.current_path || "Reading the drive…";
+    $("#scan-progress-label").textContent = job.cancel_requested ? "Stopping the scan…" : job.progress.current_path || "Reading the drive…";
     $("#scan-progress-count").textContent = `${formatCount(job.progress.files)} files · ${formatBytes(job.progress.bytes)}`;
+    if (finishedJobStatuses.includes(job.status)) setScanJob(null);
     if (job.status === "complete") {
       $("#scan-dialog").close();
       showToast(`Scan complete: ${formatCount(job.progress.files)} files cataloged.`);
@@ -422,7 +571,8 @@ async function pollJob(id) {
     }
     if (job.status === "failed") {
       $("#start-scan").disabled = false;
-      showToast(`Scan failed: ${job.error}`);
+      $("#scan-progress").classList.add("hidden");
+      showToast(job.cancel_requested ? "Scan stopped. The drive keeps its last complete snapshot." : `Scan failed: ${job.error}`);
       return;
     }
     setTimeout(() => pollJob(id), 500);
@@ -439,8 +589,14 @@ function bindEvents() {
   $("#show-history").addEventListener("click", toggleHistory);
   $("#rescan-drive").addEventListener("click", () => openScanDialog(state.selectedDrive));
   $("#close-scan").addEventListener("click", () => $("#scan-dialog").close());
-  $("#cancel-scan").addEventListener("click", () => $("#scan-dialog").close());
+  $("#cancel-scan").addEventListener("click", stopScanOrClose);
   $("#scan-form").addEventListener("submit", submitScan);
+  $("#verify-form").addEventListener("submit", (event) => {
+    event.preventDefault();
+    startVerification($("#verify-start").dataset.resume === "true");
+  });
+  $("#verify-restart").addEventListener("click", () => startVerification(false));
+  $("#verify-cancel").addEventListener("click", cancelVerification);
 
   const queueSearch = (value) => {
     clearTimeout(state.searchTimer);

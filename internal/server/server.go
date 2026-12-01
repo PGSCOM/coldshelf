@@ -48,13 +48,16 @@ func New(c *catalog.Catalog, version string) (*Server, error) {
 	mux.HandleFunc("GET /api/drives/{id}/verifications", s.verifications)
 	mux.HandleFunc("GET /api/drives/{id}/identity", s.driveIdentity)
 	mux.HandleFunc("GET /api/verifications/{id}/results", s.verificationResults)
+	mux.HandleFunc("POST /api/drives/{id}/verifications", s.startVerification)
 	mux.HandleFunc("GET /api/drives/{id}/diff", s.diff)
 	mux.HandleFunc("GET /api/drives/{id}/label.svg", s.driveLabel)
 	mux.HandleFunc("GET /api/search", s.search)
 	mux.HandleFunc("GET /api/extensions", s.extensions)
 	mux.HandleFunc("GET /api/duplicates", s.duplicates)
 	mux.HandleFunc("POST /api/scans", s.startScan)
+	mux.HandleFunc("GET /api/jobs", s.listJobs)
 	mux.HandleFunc("GET /api/jobs/{id}", s.job)
+	mux.HandleFunc("POST /api/jobs/{id}/cancel", s.cancelJob)
 	mux.HandleFunc("GET /api/export", s.export)
 	mux.Handle("/", spaHandler(static))
 	s.handler = securityMiddleware(mux)
@@ -85,7 +88,11 @@ func (s *Server) ListenAndServe(ctx context.Context, address string) error {
 	case <-ctx.Done():
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		return httpServer.Shutdown(shutdownCtx)
+		err := httpServer.Shutdown(shutdownCtx)
+		// Running scans end failed and verifications interrupted (resumable)
+		// instead of being left "running" by the exiting process.
+		s.jobs.Shutdown(10 * time.Second)
+		return err
 	}
 }
 

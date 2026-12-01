@@ -119,6 +119,16 @@
           <div class="verify-summary">
             <p><strong>Physical identity</strong> <span id="identity-status">Not recorded yet</span></p>
             <p><strong>Last verification</strong> <span id="verify-status">Never verified</span></p>
+            <form id="verify-form" class="verify-form" hidden>
+              <label class="verify-mount"><span>Mounted at</span><input id="verify-mount" name="mount_path" required autocomplete="off" spellcheck="false" placeholder="/media/archive-01 or E:\" /></label>
+              <button type="submit" class="button primary" id="verify-start">Verify drive</button>
+              <button type="button" class="text-button" id="verify-restart" hidden>Start a new run</button>
+            </form>
+            <p id="verify-message" class="verify-message" role="alert" hidden></p>
+            <div id="verify-progress" class="verify-progress" hidden>
+              <div class="verify-progress-head"><span id="verify-progress-label">Starting…</span><strong id="verify-progress-count" aria-live="polite"></strong></div>
+              <div class="verify-progress-row"><div id="verify-progress-track" class="progress-track determinate" role="progressbar" aria-label="Verification progress" aria-valuemin="0" aria-valuemax="100"><span id="verify-progress-bar"></span></div><button type="button" class="text-button" id="verify-cancel">Stop</button></div>
+            </div>
             <div id="verify-problems" class="diff-list verify-problems" hidden></div>
           </div>
           <div class="browser-toolbar">
