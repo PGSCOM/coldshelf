@@ -18,7 +18,7 @@ import (
 // catalog that observed it. The same holds for SMART reports and drive events.
 const (
 	preservationVersionKey    = "preservation_schema_version"
-	preservationSchemaVersion = 5
+	preservationSchemaVersion = 6
 )
 
 var preservationSchemaStatements = []string{
@@ -152,6 +152,27 @@ var preservationSchemaStatements = []string{
 			size INTEGER NOT NULL,
 			message TEXT NOT NULL DEFAULT '',
 			PRIMARY KEY (run_id, path)
+		)`,
+	// Version 6: projects, independent of drives, and the folders on drives
+	// that hold them. A root path is catalog-relative with '/' separators;
+	// '' is the whole drive. Deleting a project or a drive drops its roots.
+	`CREATE TABLE IF NOT EXISTS projects (
+			id TEXT PRIMARY KEY,
+			name TEXT NOT NULL COLLATE NOCASE UNIQUE,
+			description TEXT NOT NULL DEFAULT '',
+			tags TEXT NOT NULL DEFAULT '[]',
+			started_on TEXT,
+			ended_on TEXT,
+			min_copies INTEGER NOT NULL DEFAULT 2 CHECK (min_copies >= 1),
+			created_at INTEGER NOT NULL,
+			updated_at INTEGER NOT NULL
+		)`,
+	`CREATE TABLE IF NOT EXISTS project_roots (
+			project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+			drive_id TEXT NOT NULL REFERENCES drives(id) ON DELETE CASCADE,
+			path TEXT NOT NULL,
+			role TEXT NOT NULL DEFAULT 'master' CHECK (role IN ('master','copy','export','reference')),
+			PRIMARY KEY (project_id, drive_id, path)
 		)`,
 }
 

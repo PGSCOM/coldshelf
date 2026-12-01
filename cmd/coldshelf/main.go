@@ -88,6 +88,8 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return dueCommand(args[1:], stdout, stderr)
 	case "redundancy":
 		return redundancyCommand(args[1:], stdout, stderr)
+	case "project":
+		return projectCommand(args[1:], stdout, stderr)
 	case "label":
 		return labelCommand(args[1:], stdout, stderr)
 	case "export":
@@ -143,7 +145,8 @@ Usage:
   coldshelf scan PATH [--name NAME] [--drive ID] [--hash none|quick|full] [--max-rate RATE] [--force-identity]
   coldshelf verify DRIVE --path MOUNT [--resume] [--max-rate RATE] [--allow-unhashed] [--force-identity] [--json]
   coldshelf restore DRIVE --path MOUNT --dest DIR [--prefix P]... [--files-from FILE] [--resume] [--allow-unhashed] [--max-rate RATE] [--force-identity] [--json]
-  coldshelf search QUERY [--drive ID] [--json]
+  coldshelf restore --project NAME --drive DRIVE --path MOUNT --dest DIR [--resume] [...same flags]
+  coldshelf search QUERY [--drive ID | --project NAME] [--json]
   coldshelf drives [--json]
   coldshelf diff DRIVE --from SNAPSHOT --to SNAPSHOT [--json]
   coldshelf errors DRIVE [--snapshot N] [--limit N] [--json]
@@ -154,6 +157,7 @@ Usage:
   coldshelf policy DRIVE [--site S] [--media M] [--verify-every-days N|default] [--purchased YYYY-MM-DD] [--retire --yes | --unretire] [--json]
   coldshelf due [--within DAYS] [--json]
   coldshelf redundancy [--min-copies N] [--limit N] [--allow-unhashed] [--json]
+  coldshelf project create|list|show|add-root|remove-root|delete ... (coldshelf project for details)
   coldshelf label DRIVE [--out label.svg]
   coldshelf export [--format json|csv] [--out FILE]
   coldshelf manifest DRIVE [--snapshot ID] [--out FILE] [--allow-unhashed]
@@ -459,6 +463,7 @@ func searchCommand(args []string, stdout, stderr io.Writer) error {
 	flags.SetOutput(stderr)
 	dbPath := flags.String("db", defaults, "catalog database path")
 	drive := flags.String("drive", "", "limit search to one drive ID")
+	project := flags.String("project", "", "limit search to the folders of one project (name or ID)")
 	limit := flags.Int("limit", 100, "maximum results")
 	jsonOutput := flags.Bool("json", false, "print machine-readable JSON")
 	if err := flags.Parse(interspersed(args, "json")); err != nil {
@@ -473,8 +478,20 @@ func searchCommand(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 	defer c.Close()
-	hits, err := c.Search(context.Background(), query, *drive, *limit)
-	if err != nil {
+	var hits []catalog.SearchHit
+	if *project != "" {
+		if *drive != "" {
+			return errors.New("search takes --drive or --project, not both")
+		}
+		found, err := c.ResolveProject(context.Background(), *project)
+		if err != nil {
+			return fmt.Errorf("%w: %q", err, *project)
+		}
+		hits, err = c.SearchProject(context.Background(), query, found.ID, *limit)
+		if err != nil {
+			return err
+		}
+	} else if hits, err = c.Search(context.Background(), query, *drive, *limit); err != nil {
 		return err
 	}
 	if *jsonOutput {

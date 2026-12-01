@@ -65,6 +65,9 @@ keep working while a scan holds its write transaction.
   verifications, SMART reads) and its SMART readings with smartctl's raw JSON,
   see [SMART.md](SMART.md). A completed scan and a finished verification write
   their event in the same transaction as the state change.
+- `projects` and `project_roots` (version 6): projects independent of drives
+  and the folders (`drive_id`, catalog-relative `path`, `''` = whole drive,
+  `role`) that hold them. See [PROJECTS.md](PROJECTS.md).
 
 `import-catalog` does not copy the source catalog's preservation tables.
 

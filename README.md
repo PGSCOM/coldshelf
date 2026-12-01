@@ -34,6 +34,7 @@ ColdShelf is one executable with an embedded local web interface. There is no se
 - **Know which disk is plugged in.** Scans and verifications record the drive's physical identity (WWN, serial, filesystem UUID, volume serial) and refuse a mount that is another drive. See [IDENTITY.md](docs/IDENTITY.md).
 - **Watch the disk's health.** `coldshelf smart` stores the drive's SMART data (via smartctl) and flags failing self-assessments, bad sectors and rising cable errors; `coldshelf events` lists the drive's scans, verifications and SMART reads. SMART is an indicator, not a guarantee. See [SMART.md](docs/SMART.md).
 - **Know what to plug in this month, and what has one copy.** `coldshelf due` lists drives whose verification is due; `coldshelf redundancy` finds data on fewer than N drives and checks 3-2-1. See [POLICIES.md](docs/POLICIES.md).
+- **Group work by project, across drives.** A project gathers folders from several drives and reports how many valid copies each of its files has, which drives last verified clean, and what cannot be verified. See [PROJECTS.md](docs/PROJECTS.md).
 - **Keep read errors, not just a count.** Every path that could not be read during a scan is stored with the failing operation (`coldshelf errors`).
 - **Check a drive without ColdShelf.** `coldshelf manifest` writes a drive's hashes as a `sha256sum -c` manifest. See [MANIFEST.md](docs/MANIFEST.md).
 - **Back up the catalog itself.** `coldshelf backup` writes a verified, consistent copy of the live catalog. See [RECOVERY.md](docs/RECOVERY.md).
@@ -99,7 +100,8 @@ coldshelf serve [--db PATH] [--listen 127.0.0.1:4877] [--open]
 coldshelf scan PATH [--name NAME] [--drive ID] [--hash none|quick|full] [--max-rate RATE] [--force-identity]
 coldshelf verify DRIVE --path MOUNT [--resume] [--max-rate RATE] [--allow-unhashed] [--force-identity] [--json]
 coldshelf restore DRIVE --path MOUNT --dest DIR [--prefix P]... [--files-from FILE] [--resume] [--allow-unhashed] [--max-rate RATE] [--force-identity] [--json]
-coldshelf search QUERY [--drive ID] [--json]
+coldshelf restore --project NAME --drive DRIVE --path MOUNT --dest DIR [--resume] [--allow-unhashed] [--max-rate RATE] [--force-identity] [--json]
+coldshelf search QUERY [--drive ID | --project NAME] [--json]
 coldshelf drives [--json]
 coldshelf diff DRIVE --from SNAPSHOT --to SNAPSHOT [--json]
 coldshelf errors DRIVE [--snapshot N] [--limit N] [--json]
@@ -110,6 +112,12 @@ coldshelf events DRIVE [--limit N] [--json]
 coldshelf policy DRIVE [--site S] [--media M] [--verify-every-days N|default] [--purchased YYYY-MM-DD] [--retire --yes | --unretire] [--json]
 coldshelf due [--within DAYS] [--json]
 coldshelf redundancy [--min-copies N] [--limit N] [--allow-unhashed] [--json]
+coldshelf project create NAME [--description TEXT] [--tag T]... [--min-copies N] [--started YYYY-MM-DD] [--ended YYYY-MM-DD]
+coldshelf project list [--json]
+coldshelf project show NAME [--limit N] [--allow-unhashed] [--json]
+coldshelf project add-root NAME DRIVE PATH [--role master|copy|export|reference]
+coldshelf project remove-root NAME DRIVE PATH [--yes]
+coldshelf project delete NAME [--yes]
 coldshelf label DRIVE [--out label.svg]
 coldshelf export [--format json|csv] [--out FILE]
 coldshelf manifest DRIVE [--snapshot ID] [--out FILE] [--allow-unhashed]
