@@ -18,11 +18,14 @@ async function api(path, options = {}) {
   const response = await fetch(path, options);
   if (!response.ok) {
     let message = `${response.status} ${response.statusText}`;
+    let payload = {};
     try {
-      const payload = await response.json();
+      payload = await response.json();
       message = payload.error || message;
     } catch {}
-    throw new Error(message);
+    const error = new Error(message);
+    error.payload = payload; // e.g. identity_refused on a verify refusal
+    throw error;
   }
   return response.json();
 }
@@ -336,10 +339,17 @@ function verifyJobMessage(job) {
   return `Verification ${job.status}: ${job.error}`;
 }
 
+// showVerifyMessage also withdraws the identity override: it is offered only
+// right after an identity refusal, never left behind by a later message.
 function showVerifyMessage(text = "") {
   const message = $("#verify-message");
   message.textContent = text;
   message.hidden = !text;
+  $("#verify-force").hidden = true;
+}
+
+function isIdentityRefusal(error) {
+  return Boolean(error?.payload?.identity_refused);
 }
 
 function showVerifyControls(drive, run, job) {
@@ -384,20 +394,27 @@ function renderVerifyProgress(job) {
   cancel.textContent = job.cancel_requested ? "Stopping…" : "Stop";
 }
 
-async function startVerification(resume) {
+async function startVerification(resume, forceIdentity = false) {
   const drive = state.selectedDrive;
   const mount = $("#verify-mount");
   if (!mount.value.trim()) { mount.reportValidity(); return; }
-  const buttons = [$("#verify-start"), $("#verify-restart")];
+  const buttons = [$("#verify-start"), $("#verify-restart"), $("#verify-force")];
   buttons.forEach((button) => { button.disabled = true; });
   showVerifyMessage();
   try {
     const job = await api(`/api/drives/${encodeURIComponent(drive.id)}/verifications`, {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ mount_path: mount.value.trim(), resume }),
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mount_path: mount.value.trim(), resume, force_identity: forceIdentity }),
     });
     if (state.selectedDrive === drive) showVerifyControls(drive, null, job);
   } catch (error) {
-    if (state.selectedDrive === drive) showVerifyMessage(`Verification did not start: ${error.message}`);
+    if (state.selectedDrive !== drive) return;
+    showVerifyMessage(`Verification did not start: ${error.message}`);
+    if (isIdentityRefusal(error)) {
+      const force = $("#verify-force");
+      force.dataset.resume = String(resume);
+      force.hidden = false;
+    }
   } finally {
     buttons.forEach((button) => { button.disabled = false; });
   }
@@ -630,6 +647,9 @@ function bindEvents() {
     startVerification($("#verify-start").dataset.resume === "true");
   });
   $("#verify-restart").addEventListener("click", () => startVerification(false));
+  $("#verify-force").addEventListener("click", () => startVerification($("#verify-force").dataset.resume === "true", true));
+  // The override applies only to the mount that was refused.
+  $("#verify-mount").addEventListener("input", () => { $("#verify-force").hidden = true; });
   $("#verify-cancel").addEventListener("click", cancelVerification);
 
   const queueSearch = (value) => {

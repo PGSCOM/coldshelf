@@ -196,6 +196,8 @@ tr.clickable:hover td { background: rgba(215,255,100,.13); }
 .progress-track.determinate span { width: 0; animation: none; transition: width .4s ease; }
 .verify-summary .verify-message { margin-top: 12px; color: var(--ink-2); line-height: 1.5; overflow-wrap: anywhere; }
 .verify-summary .verify-message[hidden] { display: none; }
+.verify-force { margin-top: 6px; font-size: 12px; text-align: left; }
+.verify-force[hidden] { display: none; }
 
 .duplicate-list { margin-top: 35px; display: grid; gap: 14px; }
 .duplicate-group { padding: 20px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); }

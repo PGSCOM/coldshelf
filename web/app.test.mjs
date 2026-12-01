@@ -228,3 +228,17 @@ test("verifyJobMessage follows the job state", () => {
   assert.match(harness.context.verifyJobMessage({ status: "interrupted", cancel_requested: true, error: "database is locked; run 3 keeps its last committed state but could not be released" }), /^Verification interrupted: database is locked/);
   assert.equal(harness.context.verifyJobMessage({ status: "interrupted", error: "drive root unavailable" }), "Verification interrupted: drive root unavailable");
 });
+
+test("api keeps the error payload so only identity refusals offer the override", async () => {
+  const harness = createHarness();
+  const refuse = (payload) => {
+    harness.context.fetch = async () => ({ ok: false, status: 400, statusText: "Bad Request", json: async () => payload });
+    return harness.context.api("/api/drives/drv_1/verifications").then(() => assert.fail("expected a refusal"), (error) => error);
+  };
+  const identity = await refuse({ error: "drive identity check failed: /mnt/b is not drive \"A\"", identity_refused: true });
+  assert.equal(identity.message, "drive identity check failed: /mnt/b is not drive \"A\"");
+  assert.equal(harness.context.isIdentityRefusal(identity), true);
+  const other = await refuse({ error: "verification refused: nothing to resume" });
+  assert.equal(harness.context.isIdentityRefusal(other), false);
+  assert.equal(harness.context.isIdentityRefusal(new Error("network down")), false);
+});

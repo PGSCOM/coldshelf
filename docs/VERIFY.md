@@ -70,7 +70,12 @@ disk or USB bus. `coldshelf scan --max-rate` limits hashing the same way.
 The drive view of `coldshelf serve` has a **Mounted at** field and a
 **Verify drive** button (**Resume verification** when the latest run was
 interrupted, with **Start a new run** beside it). The same checks as the CLI
-run before anything is read, and a refusal is shown under the field. While it
+run before anything is read, including the physical identity check, and a
+refusal is shown under the field. Only after an identity refusal does the view
+offer **Verify anyway**, the UI form of `--force-identity`: like the CLI flag,
+the top-level entries check still applies and the mount's identity is not
+recorded. A verify started from the UI that completes without it records the
+identity exactly like the CLI. While it
 runs, the view shows the file being read, files and bytes checked, and a
 **Stop** button: the run ends interrupted and can be resumed later. Stopping
 the server interrupts a running verification the same way.
@@ -79,7 +84,7 @@ The API behind it, loopback only like the rest:
 
 | Request | Effect |
 |---|---|
-| `POST /api/drives/{id}/verifications` with `{"mount_path": "/mnt/a", "resume": false, "max_rate": "50M"}` | 202 and a job; 400 if refused (wrong mount, nothing to resume, no full hashes); 409 if the drive is already being verified, a scan is running or the catalog is locked by another writer; 503 while the server shuts down |
+| `POST /api/drives/{id}/verifications` with `{"mount_path": "/mnt/a", "resume": false, "max_rate": "50M", "force_identity": false}` | 202 and a job; 400 if refused (wrong mount, nothing to resume, no full hashes; `"identity_refused": true` when the physical identity refused it, which `force_identity` overrides); 409 if the drive is already being verified, a scan is running or the catalog is locked by another writer; 503 while the server shuts down |
 | `GET /api/jobs`, `GET /api/jobs/{id}` | Jobs of this server process; a verify job carries `run_id` and `verify` progress (`files`, `bytes`, `prior_files`, `prior_bytes`, `total_files`, `total_bytes`) |
 | `POST /api/jobs/{id}/cancel` | Stops a scan (it ends `failed` and never replaces the latest snapshot) or a verification (it ends `interrupted`) |
 

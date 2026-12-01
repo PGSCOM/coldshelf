@@ -54,7 +54,8 @@ top-level-entries check, which runs after every identity verdict.
   unsupported system, not a whole-filesystem mount point). Scans proceed.
 
 Overriding a refusal: `--force-identity` on `scan` and `verify`, or
-`"force_identity": true` in the scan API. A forced run never records the
+`"force_identity": true` in the scan and verify APIs (the drive view offers
+**Verify anyway** after an identity refusal). A forced run never records the
 mount's identities, so it cannot teach a drive another disk's identity.
 Moving a drive to an enclosure that reports a different WWN or serial is
 refused as a mismatch; adopt the new identity once instead of forcing every
