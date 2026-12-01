@@ -68,6 +68,8 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return verifyCommand(args[1:], stdout, stderr)
 	case "restore":
 		return restoreCommand(args[1:], stdout, stderr)
+	case "migrate":
+		return migrateCommand(args[1:], stdout, stderr)
 	case "search":
 		return searchCommand(args[1:], stdout, stderr)
 	case "drives":
@@ -148,6 +150,9 @@ Usage:
   coldshelf verify DRIVE --path MOUNT [--resume] [--max-rate RATE] [--allow-unhashed] [--force-identity] [--json]
   coldshelf restore DRIVE --path MOUNT --dest DIR [--prefix P]... [--files-from FILE] [--resume] [--allow-unhashed] [--max-rate RATE] [--force-identity] [--json]
   coldshelf restore --project NAME --drive DRIVE --path MOUNT --dest DIR [--resume] [...same flags]
+  coldshelf migrate copy OLD --path OLD_MOUNT --dest NEW_MOUNT[/DIR] [--resume] [--max-rate RATE] [--force-identity] [--json]
+  coldshelf migrate check OLD NEW [--any-path] [--limit N] [--json]
+  coldshelf migrate retire OLD --replaced-by NEW [--any-path] [--yes] [--json]
   coldshelf search QUERY [--drive ID | --project NAME] [--json]
   coldshelf drives [--json]
   coldshelf diff DRIVE --from SNAPSHOT --to SNAPSHOT [--json]
@@ -176,8 +181,10 @@ verify exits 0 when every file was verified intact, 2 when it completed but
 found corrupt, modified, missing or unreadable files, or files without a full
 hash (unless --allow-unhashed), and 1 when it was interrupted or refused.
 See docs/VERIFY.md. restore uses the same exit statuses; it never replaces or
-changes an existing file. See docs/RESTORE.md. auto is for a box that runs
-when a drive is plugged in; it never mounts anything. See docs/AUTOMATION.md.`)
+changes an existing file. See docs/RESTORE.md. migrate check exits 0 only
+when every file of OLD is on NEW with the same SHA-256; see docs/MIGRATION.md.
+auto is for a box that runs when a drive is plugged in; it never mounts
+anything. See docs/AUTOMATION.md.`)
 }
 
 type serveOptions struct {
