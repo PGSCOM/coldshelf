@@ -110,6 +110,7 @@ async function loadLibrary() {
     renderDrives(drives);
     renderDriveNav(drives);
     renderExtensions(extensions);
+    loadCare();
   } catch (error) {
     showToast(`Could not load catalog: ${error.message}`);
   }
@@ -206,7 +207,7 @@ async function openDrive(id, path = "") {
   $("#drive-label").href = `/api/drives/${encodeURIComponent(id)}/label.svg`;
   $("#history-panel").classList.add("hidden");
   showView("drive");
-  await Promise.all([loadEntries(path), loadSnapshots(), loadVerification(), loadIdentity(), loadHealth()]);
+  await Promise.all([loadEntries(path), loadSnapshots(), loadVerification(), loadIdentity(), loadHealth(), loadPolicy()]);
 }
 
 async function loadVerification() {
@@ -262,6 +263,102 @@ function identitySummary(report) {
     parts.push(`Conflict: ${shared.length} shared with ${names.join(", ")}, not used to identify`);
   }
   return parts.join(" · ");
+}
+
+// Policies, due drives and copies (read-only; edited with "coldshelf policy").
+const siteNames = { onsite: "On-site", offsite: "Off-site", remote: "Remote" };
+const mediaNames = { hdd: "HDD", ssd: "SSD", lto: "LTO tape", optical: "Optical disc", nas: "NAS", cloud: "Cloud", other: "Other media" };
+const cadenceNames = { drive: "set for this drive", aged: "drive over 5 years old", default: "default", smart: "SMART warnings", invalid_purchase_date: "purchase date unreadable, treated as old" };
+
+function policySummary(schedule) {
+  const policy = schedule.policy;
+  const parts = [siteNames[policy.site] || policy.site, mediaNames[policy.media_type] || policy.media_type];
+  if (policy.retired_at) return [...parts, `Retired ${formatDate(policy.retired_at)}, no longer counts as a copy`].join(" · ");
+  parts.push(`Verify every ${schedule.cadence_days} days (${cadenceNames[schedule.cadence_source] || schedule.cadence_source})`);
+  if (policy.purchased_on) parts.push(`Bought ${policy.purchased_on}`);
+  if (schedule.reasons.includes("clock_skew")) parts.push(`Last verification dated ${formatDate(schedule.last_verified_at)}, in the future: verify again`);
+  else parts.push(schedule.due_at ? `${schedule.reasons.includes("overdue") ? "Overdue since" : "Next due"} ${formatDate(schedule.due_at)}` : "Never verified completely");
+  return parts.join(" · ");
+}
+
+// Why a drive is due, most urgent reason first.
+function dueText(item) {
+  const text = {
+    problems: () => `${formatCount(item.last_complete_problems)} problem file${item.last_complete_problems === 1 ? "" : "s"} found`,
+    failed: () => "Last run failed",
+    unfinished: () => item.latest_run.status === "running" ? "Verification still marked running" : `Last run ${item.latest_run.status}, resume it`,
+    clock_skew: () => "Last verification dated in the future",
+    never_verified: () => "Never verified",
+    overdue: () => `Overdue since ${formatDate(item.due_at)}`,
+    due_soon: () => `Due ${formatDate(item.due_at)}`,
+  };
+  return Object.keys(text).filter((reason) => item.reasons.includes(reason)).map((reason) => text[reason]()).join(" · ");
+}
+
+function dueUrgent(item) {
+  return ["problems", "failed", "overdue", "never_verified", "unfinished", "clock_skew"].some((reason) => item.reasons.includes(reason));
+}
+
+// Label/value rows for the copies panel; alarm marks data at risk.
+function copiesRows(report) {
+  const amount = (totals) => `${formatCount(totals.files)} file${totals.files === 1 ? "" : "s"} · ${formatBytes(totals.bytes)}`;
+  if (!report.hashed.contents && !report.unknown.files) return [];
+  const rows = [
+    { label: "One copy only", value: amount(report.single_copy), alarm: report.single_copy.contents > 0 },
+  ];
+  if (report.no_valid_copy.contents) rows.push({ label: "No valid copy", value: amount(report.no_valid_copy), alarm: true });
+  rows.push({ label: `Under ${report.min_copies} verified copies`, value: amount(report.under_min_verified_copies), alarm: report.under_min_verified_copies.contents > 0 });
+  rows.push({ label: "3-2-1 met", value: `${formatCount(report.three_two_one.met.contents)} of ${formatCount(report.hashed.contents)} contents`, alarm: false });
+  rows.push({ label: "Unknown, no SHA-256", value: amount(report.unknown), alarm: report.unknown.files > 0 });
+  report.shared_disks.forEach((group) => rows.push({ label: "Same disk, one copy", value: group.drives.map((drive) => drive.name).join(", "), alarm: false }));
+  report.per_drive.filter((drive) => drive.only_here.contents > 0)
+    .sort((a, b) => b.only_here.bytes - a.only_here.bytes).slice(0, 3)
+    .forEach((drive) => rows.push({ label: `Only on ${drive.drive.name}`, value: amount(drive.only_here), alarm: true, driveId: drive.drive.id }));
+  return rows;
+}
+
+function copiesSummary(report) {
+  const fleet = `${report.drives} drive${report.drives === 1 ? "" : "s"} · ${report.verified_drives} verified · ${report.offsite_drives} off-site`;
+  return report.min_copies === 2 ? fleet : `${fleet} · need ${report.min_copies}`;
+}
+
+async function loadCare() {
+  const [due, copies] = [$("#due-list"), $("#copies-list")];
+  try {
+    const report = await api("/api/due?within=30");
+    $("#due-summary").textContent = report.due.length ? `${report.due.length} drive${report.due.length === 1 ? "" : "s"} · next 30 days` : "Next 30 days";
+    due.innerHTML = report.due.length ? report.due.map((item) => `<li${dueUrgent(item) ? ' class="urgent"' : ""}><button type="button" class="text-button" data-due-drive="${escapeHTML(item.drive.id)}">${escapeHTML(item.drive.name)}</button><span>${escapeHTML(dueText(item))}</span></li>`).join("")
+      : '<li class="care-empty">Nothing to connect this month.</li>';
+    due.querySelectorAll("[data-due-drive]").forEach((button) => button.addEventListener("click", () => openDrive(button.dataset.dueDrive)));
+  } catch (error) {
+    $("#due-summary").textContent = "";
+    due.innerHTML = `<li class="care-empty">${escapeHTML(error.message)}</li>`;
+  }
+  try {
+    const report = await api("/api/redundancy?limit=0");
+    const rows = copiesRows(report);
+    $("#copies-summary").textContent = copiesSummary(report);
+    copies.innerHTML = rows.length ? rows.map((row) => `<div${row.alarm ? ' class="alarm"' : ""}><dt>${row.driveId ? `<button type="button" class="text-button" data-copies-drive="${escapeHTML(row.driveId)}">${escapeHTML(row.label)}</button>` : escapeHTML(row.label)}</dt><dd>${escapeHTML(row.value)}</dd></div>`).join("")
+      : '<div class="care-empty"><dt>Nothing to count yet.</dt><dd>Scan with Full SHA-256 to count copies.</dd></div>';
+    copies.querySelectorAll("[data-copies-drive]").forEach((button) => button.addEventListener("click", () => openDrive(button.dataset.copiesDrive)));
+  } catch (error) {
+    $("#copies-summary").textContent = "";
+    copies.innerHTML = `<div class="care-empty"><dt>${escapeHTML(error.message)}</dt></div>`;
+  }
+}
+
+async function loadPolicy() {
+  const drive = state.selectedDrive;
+  const status = $("#policy-status");
+  status.classList.remove("alarm");
+  try {
+    const schedule = await api(`/api/drives/${encodeURIComponent(drive.id)}/policy`);
+    if (state.selectedDrive !== drive) return;
+    status.textContent = policySummary(schedule);
+    status.classList.toggle("alarm", dueUrgent(schedule));
+  } catch (error) {
+    status.textContent = `Could not load policy: ${error.message}`;
+  }
 }
 
 // The latest SMART report and the last few drive events (scans,
@@ -481,7 +578,7 @@ async function pollVerifyJob(id, drive) {
     }
     state.verifyJob = null;
     showToast(verifyJobMessage(job));
-    await Promise.all([loadVerification(), loadHealth()]);
+    await Promise.all([loadVerification(), loadHealth(), loadPolicy()]);
     if (job.status !== "complete" && !job.cancel_requested && state.selectedDrive === drive) showVerifyMessage(verifyJobMessage(job));
   } catch (error) { showToast(`Lost verification status: ${error.message}`); }
 }
