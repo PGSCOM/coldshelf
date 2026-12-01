@@ -59,6 +59,12 @@ keep working while a scan holds its write transaction.
   with status, reference snapshot, resume point (`last_path`), counters and
   bytes read; one row per non-OK file only (`corrupt`, `modified`, `missing`,
   `unreadable`).
+- `device_identities` and `drive_policies` (version 3), see
+  [IDENTITY.md](IDENTITY.md).
+- `drive_events` and `smart_reports` (version 4): a drive's history (scans,
+  verifications, SMART reads) and its SMART readings with smartctl's raw JSON,
+  see [SMART.md](SMART.md). A completed scan and a finished verification write
+  their event in the same transaction as the state change.
 
 `import-catalog` does not copy the source catalog's preservation tables.
 

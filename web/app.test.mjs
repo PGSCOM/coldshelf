@@ -242,3 +242,28 @@ test("api keeps the error payload so only identity refusals offer the override",
   assert.equal(harness.context.isIdentityRefusal(other), false);
   assert.equal(harness.context.isIdentityRefusal(new Error("network down")), false);
 });
+
+test("smartSummary presents SMART as an indicator and lists warnings", () => {
+  const harness = createHarness();
+  assert.match(harness.context.smartSummary(undefined), /^Never read/);
+  const base = { captured_at: "2026-11-30T10:00:00Z", available: true, warnings: [], power_on_hours: 1234, temperature_c: 34 };
+  assert.match(harness.context.smartSummary(base), / · no warnings · 1\D?234 h on · 34 °C · an indicator, not a guarantee$/);
+  assert.match(harness.context.smartSummary({ ...base, available: false }), /not available through this connection; try --type sat$/);
+  const warned = harness.context.smartSummary({ ...base, warnings: ["8 reallocated sectors", "2 pending sectors"] });
+  assert.match(warned, / · 8 reallocated sectors · 2 pending sectors$/);
+  assert.doesNotMatch(warned, /guarantee/);
+  // Values smartctl did not report are left out, never shown as zero.
+  assert.doesNotMatch(harness.context.smartSummary({ ...base, power_on_hours: null, temperature_c: null }), / h on|°C/);
+});
+
+test("eventsSummary puts one event per line", () => {
+  const harness = createHarness();
+  assert.equal(harness.context.eventsSummary([]), "None recorded yet");
+  const lines = harness.context.eventsSummary([
+    { at: "2026-11-30T10:00:00Z", kind: "verified", summary: "Verification 2 complete: 9 OK, 0 problems, 0 unhashed" },
+    { at: "2026-11-29T10:00:00Z", kind: "scanned", summary: "" },
+  ]).split("\n");
+  assert.equal(lines.length, 2);
+  assert.match(lines[0], / · Verification 2 complete/);
+  assert.match(lines[1], / · scanned$/);
+});

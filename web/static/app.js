@@ -206,7 +206,7 @@ async function openDrive(id, path = "") {
   $("#drive-label").href = `/api/drives/${encodeURIComponent(id)}/label.svg`;
   $("#history-panel").classList.add("hidden");
   showView("drive");
-  await Promise.all([loadEntries(path), loadSnapshots(), loadVerification(), loadIdentity()]);
+  await Promise.all([loadEntries(path), loadSnapshots(), loadVerification(), loadIdentity(), loadHealth()]);
 }
 
 async function loadVerification() {
@@ -262,6 +262,47 @@ function identitySummary(report) {
     parts.push(`Conflict: ${shared.length} shared with ${names.join(", ")}, not used to identify`);
   }
   return parts.join(" · ");
+}
+
+// The latest SMART report and the last few drive events (scans,
+// verifications, SMART reads), both read-only.
+async function loadHealth() {
+  const drive = state.selectedDrive;
+  const smart = $("#smart-status");
+  const events = $("#events-status");
+  smart.classList.remove("smart-warning");
+  smart.textContent = events.textContent = "Loading…";
+  try {
+    const [[report], recent] = await Promise.all([
+      api(`/api/drives/${encodeURIComponent(drive.id)}/smart?limit=1`),
+      api(`/api/drives/${encodeURIComponent(drive.id)}/events?limit=4`),
+    ]);
+    if (state.selectedDrive !== drive) return;
+    smart.textContent = smartSummary(report);
+    smart.classList.toggle("smart-warning", Boolean(report?.warnings.length));
+    events.textContent = eventsSummary(recent);
+  } catch (error) {
+    smart.textContent = events.textContent = `Could not load drive health: ${error.message}`;
+  }
+}
+
+// SMART is shown as an indicator only: a clean report never reads as proof.
+function smartSummary(report) {
+  if (!report) return "Never read · coldshelf smart DRIVE --device /dev/sdX stores a report";
+  const date = formatDate(report.captured_at);
+  if (!report.available) return `${date} · not available through this connection; try --type sat`;
+  if (report.warnings.length) return [date, ...report.warnings].join(" · ");
+  const parts = [date, "no warnings"];
+  if (report.power_on_hours != null) parts.push(`${formatCount(report.power_on_hours)} h on`);
+  if (report.temperature_c != null) parts.push(`${report.temperature_c} °C`);
+  parts.push("an indicator, not a guarantee");
+  return parts.join(" · ");
+}
+
+// One event per line, newest first.
+function eventsSummary(events) {
+  if (!events.length) return "None recorded yet";
+  return events.map((event) => `${formatDate(event.at)} · ${event.summary || event.kind}`).join("\n");
 }
 
 function problemCount(run) {
@@ -432,7 +473,7 @@ async function pollVerifyJob(id, drive) {
     }
     state.verifyJob = null;
     showToast(verifyJobMessage(job));
-    await loadVerification();
+    await Promise.all([loadVerification(), loadHealth()]);
     if (job.status !== "complete" && !job.cancel_requested && state.selectedDrive === drive) showVerifyMessage(verifyJobMessage(job));
   } catch (error) { showToast(`Lost verification status: ${error.message}`); }
 }

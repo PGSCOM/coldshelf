@@ -76,6 +76,10 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return errorsCommand(args[1:], stdout, stderr)
 	case "identity":
 		return identityCommand(args[1:], stdout, stderr)
+	case "smart":
+		return smartCommand(args[1:], stdout, stderr)
+	case "events":
+		return eventsCommand(args[1:], stdout, stderr)
 	case "label":
 		return labelCommand(args[1:], stdout, stderr)
 	case "export":
@@ -135,6 +139,9 @@ Usage:
   coldshelf diff DRIVE --from SNAPSHOT --to SNAPSHOT [--json]
   coldshelf errors DRIVE [--snapshot N] [--limit N] [--json]
   coldshelf identity DRIVE [--path MOUNT [--adopt [--yes]]] [--json]
+  coldshelf smart DRIVE --device /dev/sdX [--type sat|auto] [--json]
+  coldshelf smart DRIVE --history [--limit N] [--json]
+  coldshelf events DRIVE [--limit N] [--json]
   coldshelf label DRIVE [--out label.svg]
   coldshelf export [--format json|csv] [--out FILE]
   coldshelf manifest DRIVE [--snapshot ID] [--out FILE] [--allow-unhashed]

@@ -281,6 +281,14 @@ func (c *Catalog) SaveVerifyProgress(ctx context.Context, since time.Time, run V
 		if changed, err := updated.RowsAffected(); err != nil || changed != 1 {
 			return fmt.Errorf("%w (run %d)", ErrVerifyRunNotRunning, run.ID)
 		}
+		if run.Status != "running" {
+			if err := insertDriveEvent(ctx, tx, run.DriveID, EventVerified, verifyEventSummary(run), map[string]any{
+				"run_id": run.ID, "snapshot_id": run.SnapshotID, "status": run.Status, "files_ok": run.FilesOK,
+				"problems": run.Problems(), "unhashed": run.FilesUnhashed, "failure": run.Failure,
+			}); err != nil {
+				return err
+			}
+		}
 		if len(results) == 0 {
 			return nil
 		}
@@ -299,6 +307,13 @@ func (c *Catalog) SaveVerifyProgress(ctx context.Context, since time.Time, run V
 		}
 		return nil
 	})
+}
+
+func verifyEventSummary(run VerifyRun) string {
+	if run.Status == "complete" {
+		return fmt.Sprintf("Verification %d complete: %d OK, %d problems, %d unhashed", run.ID, run.FilesOK, run.Problems(), run.FilesUnhashed)
+	}
+	return fmt.Sprintf("Verification %d %s: %s", run.ID, run.Status, run.Failure)
 }
 
 // VerifyFiles pages the reference snapshot's files in BINARY path order after
