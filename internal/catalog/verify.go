@@ -164,6 +164,9 @@ func (c *Catalog) StartVerifyRun(ctx context.Context, driveID string, snapshotID
 		if err := restoreHoldsDrive(ctx, tx, driveID, now); err != nil {
 			return err
 		}
+		if err := scanHoldsDrive(ctx, tx, driveID, now, ErrVerifyBusy); err != nil {
+			return err
+		}
 		inserted, err := tx.ExecContext(ctx, `INSERT INTO verify_runs
 			(drive_id, snapshot_id, mount_path, status, started_at, updated_at) VALUES(?,?,?,'running',?,?)`,
 			driveID, snapshotID, mountPath, now, now)
@@ -217,6 +220,8 @@ func (c *Catalog) ResumeVerifyRun(ctx context.Context, id int64, mountPath strin
 	if run, err := c.GetVerifyRun(ctx, id); err != nil {
 		return err
 	} else if err := restoreHoldsDrive(ctx, c.db, run.DriveID, now); err != nil {
+		return err
+	} else if err := scanHoldsDrive(ctx, c.db, run.DriveID, now, ErrVerifyBusy); err != nil {
 		return err
 	}
 	oldest, newest := staleBounds(now)

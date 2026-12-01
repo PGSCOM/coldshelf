@@ -148,14 +148,7 @@ func TestOpenSkipsStaleRecoveryWhileBusy(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := insertStaleScan(t, path, drive.ID)
-	writer, err := scanner.StartSnapshot(ctx, drive.ID, "/mnt/busy", "none")
-	if err != nil {
-		t.Fatal(err)
-	}
-	// The snapshot transaction is deferred: the first Add takes the write lock.
-	if err := writer.Add(catalog.Entry{Path: "held.txt", Name: "held.txt", Kind: "file"}); err != nil {
-		t.Fatal(err)
-	}
+	release := holdWriteLock(t, path)
 
 	reader, err := catalog.Open(path)
 	if err != nil {
@@ -166,11 +159,38 @@ func TestOpenSkipsStaleRecoveryWhileBusy(t *testing.T) {
 		t.Fatalf("stale scan status while busy = %q, want scanning", status)
 	}
 
-	if _, err := writer.Complete(); err != nil {
-		t.Fatal(err)
-	}
+	release()
 	openCatalog(t, path)
 	if status := snapshotStatus(t, path, id); status != "failed" {
 		t.Fatalf("stale scan status after scan = %q, want failed", status)
 	}
+}
+
+// holdWriteLock takes the catalog's write lock in another connection, as a
+// writer in another process does, until release is called.
+func holdWriteLock(t *testing.T, path string) (release func()) {
+	t.Helper()
+	ctx := context.Background()
+	raw, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := raw.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+		t.Fatal(err)
+	}
+	released := false
+	release = func() {
+		if !released {
+			released = true
+			conn.ExecContext(ctx, "ROLLBACK")
+			conn.Close()
+			raw.Close()
+		}
+	}
+	t.Cleanup(release)
+	return release
 }

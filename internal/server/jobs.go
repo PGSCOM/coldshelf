@@ -32,6 +32,9 @@ type ScanRequest struct {
 	// ForceIdentity scans even if the root's physical identity belongs to
 	// another drive (clones, USB adapters with one serial for every disk).
 	ForceIdentity bool `json:"force_identity"`
+	// Resume continues the drive's interrupted scan (drive_id required; the
+	// path, hash_mode and exclude must be the ones it started with).
+	Resume bool `json:"resume"`
 }
 
 // VerifyRequest starts a verification of a mounted drive. MaxRate is in bytes
@@ -70,8 +73,8 @@ func (j *Job) finished() bool {
 
 var (
 	errJobNotFound = errors.New("job not found")
-	// errJobsBusy refuses a job that would fight a running one for the
-	// catalog's write lock: a scan holds it for its whole duration.
+	// errJobsBusy refuses a job that would run alongside a scan in this
+	// server: one heavy reader at a time keeps the disks sequential.
 	errJobsBusy = errors.New("another job is running")
 	errJobDone  = errors.New("job already finished")
 	// errShuttingDown refuses jobs once Shutdown began: they could outlive
@@ -179,11 +182,14 @@ func (m *jobManager) Start(input ScanRequest) (Job, error) {
 		return Job{}, err
 	}
 
+	driveID := strings.TrimSpace(input.DriveID)
+	if input.Resume && driveID == "" {
+		return Job{}, errors.New("resume needs drive_id: the drive whose interrupted scan to continue")
+	}
 	job, ctx, err := m.admit("scan")
 	if err != nil {
 		return Job{}, err
 	}
-	driveID := strings.TrimSpace(input.DriveID)
 	var existing catalog.Drive
 	if driveID != "" {
 		if existing, err = m.catalog.ResolveDrive(ctx, driveID); err != nil {
@@ -211,24 +217,31 @@ func (m *jobManager) Start(input ScanRequest) (Job, error) {
 	} else {
 		driveID = existing.ID
 	}
-	m.update(job.ID, func(job *Job) { job.DriveID = driveID })
+	// Started (or resumed) before answering, so a refusal is the request's
+	// error: nothing to resume, other options, a drive busy elsewhere.
+	scanOptions := catalog.ScanOptions{HashMode: string(mode), Exclude: input.Exclude}
+	var writer *catalog.SnapshotWriter
+	if input.Resume {
+		writer, err = m.catalog.ResumeScan(ctx, driveID, root, scanOptions)
+	} else {
+		writer, err = m.catalog.StartScan(ctx, driveID, root, scanOptions)
+	}
+	if err != nil {
+		m.drop(job)
+		return Job{}, err
+	}
+	m.update(job.ID, func(job *Job) { job.DriveID, job.SnapshotID = driveID, writer.ID() })
 
-	go m.run(ctx, job.ID, driveID, root, scanner.Options{HashMode: mode, Exclude: input.Exclude, MaxRate: maxRate}, !input.ForceIdentity)
+	go m.run(ctx, job.ID, driveID, root, writer, scanner.Options{HashMode: mode, Exclude: input.Exclude, MaxRate: maxRate, Skip: writer.Has}, !input.ForceIdentity)
 	return m.Get(job.ID)
 }
 
-// run scans; a cancelled scan ends failed and its snapshot is recorded
-// failed, so the drive keeps its previous complete snapshot.
-func (m *jobManager) run(ctx context.Context, jobID, driveID, root string, options scanner.Options, recordIdentity bool) {
+// run scans. A cancelled scan (or a server shutting down) ends interrupted:
+// what it read is kept and it can be resumed. A scan that lost its root ends
+// failed. Neither replaces the drive's latest complete snapshot.
+func (m *jobManager) run(ctx context.Context, jobID, driveID, root string, writer *catalog.SnapshotWriter, options scanner.Options, recordIdentity bool) {
 	defer m.done(jobID)
 	m.update(jobID, func(job *Job) { job.Status = "scanning" })
-
-	writer, err := m.catalog.StartSnapshot(ctx, driveID, root, string(options.HashMode))
-	if err != nil {
-		m.fail(jobID, scanFailure(ctx, err))
-		return
-	}
-	m.update(jobID, func(job *Job) { job.SnapshotID = writer.ID() })
 
 	_, scanErr := scanner.Scan(ctx, root, options,
 		writer.Add,
@@ -237,14 +250,25 @@ func (m *jobManager) run(ctx context.Context, jobID, driveID, root string, optio
 		},
 		writer.AddError,
 	)
-	if scanErr != nil || ctx.Err() != nil { // cancelled after the walk: still never complete
-		scanErr = scanFailure(ctx, scanErr)
+	if ctx.Err() != nil { // cancelled, even after the walk: never complete
+		message := "scan stopped; what it read is kept: resume it with resume: true"
+		if err := writer.Interrupt(errors.New("scan cancelled")); err != nil {
+			message += fmt.Sprintf(" (the stop could not be recorded now: %v; the scan becomes resumable once its heartbeat is %s old)", err, catalog.VerifyStaleAfter)
+		}
+		m.update(jobID, func(job *Job) {
+			job.Status, job.Error, job.CompletedAt = "interrupted", message, time.Now().UTC()
+		})
+		return
+	}
+	if scanErr != nil {
 		_ = writer.Fail(scanErr)
 		m.fail(jobID, scanErr)
 		return
 	}
 	if _, err := writer.Complete(); err != nil {
-		m.fail(jobID, err)
+		m.update(jobID, func(job *Job) {
+			job.Status, job.Error, job.CompletedAt = "interrupted", err.Error()+"; resume it with resume: true", time.Now().UTC()
+		})
 		return
 	}
 	if recordIdentity { // never after a forced scan: it would teach the drive another disk's identity
@@ -254,13 +278,6 @@ func (m *jobManager) run(ctx context.Context, jobID, driveID, root string, optio
 		job.Status = "complete"
 		job.CompletedAt = time.Now().UTC()
 	})
-}
-
-func scanFailure(ctx context.Context, err error) error {
-	if ctx.Err() != nil {
-		return errors.New("scan cancelled; nothing it read replaces the drive's latest complete snapshot")
-	}
-	return err
 }
 
 // StartVerify runs every check of `coldshelf verify` synchronously, so a

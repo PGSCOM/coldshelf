@@ -458,23 +458,37 @@ func migrateSchemaTx(ctx context.Context, tx *sql.Tx) error {
 	return nil
 }
 
-// recoverInterruptedScansTx marks scans left 'scanning' for over 24h as failed.
-// It writes, and so takes the write lock, only when such a scan exists.
+// recoverInterruptedScansTx marks orphaned scans failed: a scan without a
+// scan run (written before batched scans, or by an upstream binary) once it
+// is 24 hours old, and a batched scan once it has had no activity for
+// ScanResumableFor (until then it stays resumable with ResumeScan). It writes,
+// and so takes the write lock, only when such a scan exists. Their partial
+// entries are dropped by the next scan of the drive.
 func recoverInterruptedScansTx(ctx context.Context, tx *sql.Tx) error {
 	now := time.Now().Unix()
-	cutoff := now - int64((24*time.Hour)/time.Second)
+	legacy := now - int64((24*time.Hour)/time.Second)
+	expired := now - int64(ScanResumableFor/time.Second)
+	const orphaned = `status='scanning' AND CASE
+		WHEN EXISTS(SELECT 1 FROM scan_runs r WHERE r.snapshot_id=snapshots.id)
+		THEN (SELECT r.updated_at FROM scan_runs r WHERE r.snapshot_id=snapshots.id) < ?2
+		ELSE started_at < ?1 END`
 	var stale bool
-	if err := tx.QueryRowContext(ctx,
-		`SELECT EXISTS(SELECT 1 FROM snapshots WHERE status='scanning' AND started_at < ?)`, cutoff).Scan(&stale); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM snapshots WHERE `+orphaned+`)`, legacy, expired).Scan(&stale); err != nil {
 		return fmt.Errorf("find interrupted scans: %w", err)
 	}
 	if !stale {
 		return nil
 	}
-	if _, err := tx.ExecContext(ctx,
-		`UPDATE snapshots SET status='failed', completed_at=?, failure='scan interrupted before completion'
-		 WHERE status='scanning' AND started_at < ?`, now, cutoff); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE snapshots SET status='failed', completed_at=?3,
+		failure=CASE WHEN EXISTS(SELECT 1 FROM scan_runs r WHERE r.snapshot_id=snapshots.id)
+			THEN 'scan interrupted and not resumed within `+fmt.Sprint(int(ScanResumableFor.Hours()/24))+` days'
+			ELSE 'scan interrupted before completion' END
+		WHERE `+orphaned, legacy, expired, now); err != nil {
 		return fmt.Errorf("recover interrupted scans: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE scan_runs SET status='failed', updated_at=?
+		WHERE status IN ('running','interrupted') AND snapshot_id IN (SELECT id FROM snapshots WHERE status='failed')`, now); err != nil {
+		return fmt.Errorf("expire interrupted scans: %w", err)
 	}
 	return nil
 }
