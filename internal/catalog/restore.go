@@ -38,15 +38,17 @@ func (c *RestoreCounts) Add(other RestoreCounts) {
 	c.BytesWritten += other.BytesWritten
 }
 
-// Problems counts files that were not restored: conflicts, corrupt, missing
-// or unreadable sources, skipped entries and refused unhashed files.
+// Problems counts cataloged files that were not restored: conflicts,
+// corrupt, missing or unreadable sources and refused unhashed files. Skipped
+// entries (symbolic links, pipes, sockets, devices) are reported but are not
+// problems: restore copies regular files by design.
 func (c RestoreCounts) Problems() int64 {
-	return c.FilesConflict + c.FilesCorrupt + c.FilesMissing + c.FilesUnreadable + c.FilesSkipped + c.FilesUnhashed
+	return c.FilesConflict + c.FilesCorrupt + c.FilesMissing + c.FilesUnreadable + c.FilesUnhashed
 }
 
-// Files counts every file the run has dealt with.
+// Files counts every entry the run has dealt with.
 func (c RestoreCounts) Files() int64 {
-	return c.FilesRestored + c.FilesPresent + c.FilesUnverified + c.Problems()
+	return c.FilesRestored + c.FilesPresent + c.FilesUnverified + c.FilesSkipped + c.Problems()
 }
 
 // RestoreRun is one restore of a drive's snapshot into a destination

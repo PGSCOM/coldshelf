@@ -34,7 +34,8 @@ coldshelf restore "Archive 03" --path /mnt/archive03 --dest /srv/restored/archiv
    (`.coldshelf-restore-*`), hashing while it copies.
 3. The copy is compared with the catalog: size and SHA-256. A mismatch is
    *corrupt_source*: the temporary file is removed and nothing is published.
-4. The copy gets the cataloged modification time, is flushed to disk
+4. The copy gets the cataloged modification time (with the drive's
+   sub-second part when the drive agrees with the catalog to the second), is flushed to disk
    (`fsync`), and only then gets its final name with an atomic rename that
    refuses to replace anything (Linux `renameat2(RENAME_NOREPLACE)`, macOS
    `renamex_np(RENAME_EXCL)`, Windows `MoveFileEx` without replace; else a
@@ -112,7 +113,7 @@ the same destination with `--prefix`.
 
 | Exit status | Meaning |
 |---|---|
-| 0 | Every selected file is in the destination and verified (or unverified with `--allow-unhashed`) |
+| 0 | Every selected file is in the destination and verified (or unverified with `--allow-unhashed`); skipped symbolic links and special files are listed but do not change the status |
 | 2 | The run completed but some files were not restored, or the selection held no file |
 | 1 | Refused, or interrupted (resume with `--resume`) |
 

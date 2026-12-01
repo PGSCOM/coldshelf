@@ -505,9 +505,9 @@ func (r *restorer) restore(ctx context.Context, entry catalog.Entry) (*catalog.R
 	}
 	switch mode := info.Mode(); {
 	case mode.IsDir():
-		return problem("skipped", "now a directory on the drive")
+		return problem("missing", "now a directory on the drive")
 	case mode&os.ModeSymlink != 0:
-		return problem("skipped", "now a symbolic link on the drive")
+		return problem("missing", "now a symbolic link on the drive")
 	case mode&blockingTypes != 0:
 		return problem("skipped", "now a pipe, socket or device on the drive; not opened")
 	}
@@ -553,9 +553,11 @@ func (r *restorer) restore(ctx context.Context, entry catalog.Entry) (*catalog.R
 		}
 		return problem("corrupt_source", message)
 	}
-	mtime := entry.ModifiedAt
-	if mtime.IsZero() {
-		mtime = info.ModTime()
+	// The catalog keeps whole seconds; the drive's own time is the same
+	// instant with its sub-second part, so prefer it when they agree.
+	mtime := info.ModTime()
+	if !entry.ModifiedAt.IsZero() && entry.ModifiedAt.Unix() != mtime.Unix() {
+		mtime = entry.ModifiedAt
 	}
 	// The modification time is set on the new file before it is published,
 	// so no existing file is ever touched.

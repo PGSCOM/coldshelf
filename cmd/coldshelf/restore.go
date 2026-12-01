@@ -186,7 +186,7 @@ func printRestoreSummary(w io.Writer, drive catalog.Drive, run catalog.RestoreRu
 	}
 	fmt.Fprintf(w, "  Conflicts:   %d (destination differs; left untouched)\n  Corrupt:     %d (source differs from the catalog; not restored)\n",
 		run.FilesConflict, run.FilesCorrupt)
-	fmt.Fprintf(w, "  Missing:     %d\n  Unreadable:  %d\n  Skipped:     %d (symbolic links and special files)\n",
+	fmt.Fprintf(w, "  Missing:     %d\n  Unreadable:  %d\n  Skipped:     %d (symbolic links and special files, by design)\n",
 		run.FilesMissing, run.FilesUnreadable, run.FilesSkipped)
 	if run.FilesUnhashed > 0 {
 		fmt.Fprintf(w, "  Unhashed:    %d (not copied; pass --allow-unhashed to copy them unverified)\n", run.FilesUnhashed)
