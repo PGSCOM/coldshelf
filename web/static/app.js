@@ -308,7 +308,8 @@ function copiesRows(report) {
   const rows = [
     { label: "One copy only", value: amount(report.single_copy), alarm: report.single_copy.contents > 0 },
   ];
-  if (report.no_valid_copy.contents) rows.push({ label: "No valid copy", value: amount(report.no_valid_copy), alarm: true });
+  // No valid copy has no valid file locations, so count its contents instead.
+  if (report.no_valid_copy.contents) rows.push({ label: "No valid copy", value: amount({ files: report.no_valid_copy.contents, bytes: report.no_valid_copy.bytes }), alarm: true });
   rows.push({ label: `Under ${report.min_copies} verified copies`, value: amount(report.under_min_verified_copies), alarm: report.under_min_verified_copies.contents > 0 });
   rows.push({ label: "3-2-1 met", value: `${formatCount(report.three_two_one.met.contents)} of ${formatCount(report.hashed.contents)} contents`, alarm: false });
   rows.push({ label: "Unknown, no SHA-256", value: amount(report.unknown), alarm: report.unknown.files > 0 });
@@ -409,7 +410,9 @@ function smartSummary(reports) {
 // One event per line, newest first.
 function eventsSummary(events) {
   if (!events.length) return "None recorded yet";
-  return events.map((event) => `${formatDate(event.at)} · ${event.summary || event.kind}`).join("\n");
+  // One short line per event; the SMART line above already carries the full text.
+  const clip = (text) => (text.length > 110 ? `${text.slice(0, 109).trimEnd()}…` : text);
+  return events.map((event) => `${formatDate(event.at)} · ${clip(event.summary || event.kind)}`).join("\n");
 }
 
 function problemCount(run) {

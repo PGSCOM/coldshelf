@@ -21,6 +21,30 @@ All notable changes are documented here. ColdShelf follows semantic versioning a
   with SQLite `VACUUM INTO`, verifies it (full `integrity_check`, foreign keys,
   schema, counts) before publishing, never overwrites an existing file, and
   prints its SHA-256. See [docs/RECOVERY.md](docs/RECOVERY.md).
+- Physical drive identity (filesystem/partition UUID, WWN, serial, Windows
+  volume serial) is recorded on scan and verify. A mount that belongs to
+  another drive, or contradicts the recorded hardware, is refused unless
+  `--force-identity`; `coldshelf identity DRIVE [--path MOUNT] [--adopt]`
+  shows identities and conflicts. See [docs/IDENTITY.md](docs/IDENTITY.md).
+- `coldshelf policy`, `coldshelf due` and `coldshelf redundancy`: per-drive
+  site, media and cadence (365 days, 180 for drives older than five years or
+  with SMART warnings), drives due for verification, and copy counts per
+  physical disk (single copies, no valid copy, 3-2-1). The library shows both.
+  See [docs/POLICIES.md](docs/POLICIES.md).
+- `coldshelf manifest DRIVE` writes a `sha256sum -c` compatible manifest;
+  JSON export now streams with constant memory. See
+  [docs/MANIFEST.md](docs/MANIFEST.md).
+- Verification can be started, resumed and stopped from the drive view; scan
+  and verify jobs are cancellable; `--max-rate` limits read speed; only one
+  verify or restore runs per drive at a time, across processes.
+- `coldshelf smart DRIVE` stores read-only smartctl reports (`--from-json` to
+  avoid running ColdShelf as root) and `coldshelf events DRIVE` lists the
+  drive history. See [docs/SMART.md](docs/SMART.md).
+- `coldshelf restore` copies files from a mounted drive to a separate
+  destination, verifies each SHA-256 while writing, never overwrites, and is
+  resumable. See [docs/RESTORE.md](docs/RESTORE.md).
+- Projects group folders across drives and report copies and integrity;
+  `restore --project` restores one. See [docs/PROJECTS.md](docs/PROJECTS.md).
 
 ### Fixed
 
