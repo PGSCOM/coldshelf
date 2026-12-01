@@ -174,6 +174,9 @@ tr.clickable:hover td { background: rgba(215,255,100,.13); }
 .verify-summary { margin: -8px 0 24px; }
 .verify-summary p { margin: 0; padding: 0 10px; color: var(--muted); font-size: 12px; }
 .verify-summary p strong { margin-right: 6px; color: var(--ink); }
+.verify-summary p + p { margin-top: 6px; }
+.verify-summary p span { overflow-wrap: anywhere; }
+.verify-summary .identity-conflict { color: var(--rust); font-weight: 700; }
 .verify-problems .diff-item[data-outcome="modified"] strong { color: var(--ink-2); }
 
 .duplicate-list { margin-top: 35px; display: grid; gap: 14px; }

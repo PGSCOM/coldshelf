@@ -42,8 +42,13 @@ coldshelf verify "Archive 03" --path /mnt/archive03
 ```
 
 The reference is the drive's latest complete snapshot. Before reading
-anything, verify checks that the mount looks like that drive: at least half of
-the snapshot's top-level entries must exist under the mount. Names that
+anything, verify checks the mount's physical identity (disk WWN or serial,
+filesystem UUID; see [IDENTITY.md](IDENTITY.md)) and refuses a mount that is
+another drive or a clone on another disk, unless you pass `--force-identity`.
+A successful verify that was not forced records that identity. Whatever the
+identity says, verify then checks that the mount looks like that drive: at
+least half of the snapshot's top-level entries must exist under the mount.
+Names that
 operating systems create on almost every volume (`lost+found`,
 `System Volume Information`, `$RECYCLE.BIN`, `.Trash*`, `.Spotlight-V100`,
 `.DS_Store`, `Thumbs.db` and similar) are ignored for this check unless the

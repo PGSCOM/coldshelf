@@ -24,6 +24,9 @@ type ScanRequest struct {
 	Tags     []string `json:"tags"`
 	HashMode string   `json:"hash_mode"`
 	Exclude  []string `json:"exclude"`
+	// ForceIdentity scans even if the root's physical identity belongs to
+	// another drive (clones, USB adapters with one serial for every disk).
+	ForceIdentity bool `json:"force_identity"`
 }
 
 type ScanJob struct {
@@ -76,6 +79,15 @@ func (m *jobManager) Start(input ScanRequest) (ScanJob, error) {
 
 	ctx := context.Background()
 	driveID := strings.TrimSpace(input.DriveID)
+	var existing catalog.Drive
+	if driveID != "" {
+		if existing, err = m.catalog.ResolveDrive(ctx, driveID); err != nil {
+			return ScanJob{}, err
+		}
+	}
+	if err := checkScanIdentity(ctx, m.catalog, existing, root, input.ForceIdentity); err != nil {
+		return ScanJob{}, err
+	}
 	if driveID == "" {
 		name := strings.TrimSpace(input.Name)
 		if name == "" {
@@ -89,11 +101,7 @@ func (m *jobManager) Start(input ScanRequest) (ScanJob, error) {
 		}
 		driveID = drive.ID
 	} else {
-		drive, err := m.catalog.ResolveDrive(ctx, driveID)
-		if err != nil {
-			return ScanJob{}, err
-		}
-		driveID = drive.ID
+		driveID = existing.ID
 	}
 
 	jobID, err := randomID("scan_")
@@ -105,11 +113,11 @@ func (m *jobManager) Start(input ScanRequest) (ScanJob, error) {
 	m.jobs[jobID] = job
 	m.mu.Unlock()
 
-	go m.run(jobID, driveID, root, mode, input.Exclude)
+	go m.run(jobID, driveID, root, mode, input.Exclude, !input.ForceIdentity)
 	return m.Get(jobID)
 }
 
-func (m *jobManager) run(jobID, driveID, root string, mode scanner.HashMode, exclude []string) {
+func (m *jobManager) run(jobID, driveID, root string, mode scanner.HashMode, exclude []string, recordIdentity bool) {
 	ctx := context.Background()
 	m.update(jobID, func(job *ScanJob) { job.Status = "scanning" })
 
@@ -135,6 +143,9 @@ func (m *jobManager) run(jobID, driveID, root string, mode scanner.HashMode, exc
 	if _, err := writer.Complete(); err != nil {
 		m.fail(jobID, err)
 		return
+	}
+	if recordIdentity { // never after a forced scan: it would teach the drive another disk's identity
+		recordScanIdentity(m.catalog, driveID, root)
 	}
 	m.update(jobID, func(job *ScanJob) {
 		job.Status = "complete"

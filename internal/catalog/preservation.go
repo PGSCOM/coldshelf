@@ -13,12 +13,12 @@ import (
 // metadata key, so an upstream binary still opens the catalog.
 //
 // import-catalog copies only upstream tables: fork tables of the SOURCE
-// catalog (scan errors, verification history) are not copied,
+// catalog (scan errors, verification history, drive identities) are not copied,
 // because imported snapshots are renumbered and their evidence belongs to the
 // catalog that observed it.
 const (
 	preservationVersionKey    = "preservation_schema_version"
-	preservationSchemaVersion = 2
+	preservationSchemaVersion = 3
 )
 
 var preservationSchemaStatements = []string{
@@ -65,6 +65,26 @@ var preservationSchemaStatements = []string{
 			actual_mtime INTEGER,
 			message TEXT NOT NULL DEFAULT '',
 			PRIMARY KEY (run_id, path)
+		)`,
+	// Version 3: physical identities seen on each drive's mount, and per-drive
+	// policies (used by due/redundancy). (kind, value) is deliberately not
+	// unique: cloned disks share UUIDs, and that is shown as a conflict.
+	`CREATE TABLE IF NOT EXISTS device_identities (
+			drive_id TEXT NOT NULL REFERENCES drives(id) ON DELETE CASCADE,
+			kind TEXT NOT NULL CHECK (kind IN ('fs_uuid','part_uuid','disk_serial','wwn','volume_serial','fs_label')),
+			value TEXT NOT NULL,
+			first_seen INTEGER NOT NULL,
+			last_seen INTEGER NOT NULL,
+			PRIMARY KEY (drive_id, kind, value)
+		)`,
+	`CREATE INDEX IF NOT EXISTS idx_device_identities_value ON device_identities(kind, value)`,
+	`CREATE TABLE IF NOT EXISTS drive_policies (
+			drive_id TEXT PRIMARY KEY REFERENCES drives(id) ON DELETE CASCADE,
+			site TEXT NOT NULL DEFAULT 'onsite' CHECK (site IN ('onsite','offsite','remote')),
+			media_type TEXT NOT NULL DEFAULT 'hdd' CHECK (media_type IN ('hdd','ssd','lto','optical','nas','cloud','other')),
+			verify_every_days INTEGER,
+			purchased_on TEXT,
+			retired_at INTEGER
 		)`,
 }
 

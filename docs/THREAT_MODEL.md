@@ -27,6 +27,8 @@ These controls reduce DNS-rebinding and malicious-web-page attacks, but they do 
 
 SQLite foreign keys, uniqueness constraints, enumerated status checks, and atomic snapshot commits prevent a failed scan from replacing the last complete snapshot. A scan also fails, rather than completing with a fraction of the drive, when its root disappears, is replaced by another directory, or stops being readable; isolated read errors under an intact root are counted and the scan completes.
 
+Scans and verifications compare the mount's physical identity (disk WWN or serial, filesystem UUID, volume serial) with the identities recorded for the drive and refuse a mount that belongs to another drive, or a clone carrying the drive's UUIDs on another disk, unless `--force-identity` is passed; a forced run records nothing, a match never skips verify's content check, and identities shared by several drives are shown and never decide. Reading an identity only reads `/proc/self/mountinfo`, `/sys` and `/dev/disk` on Linux, or calls `GetVolumeInformationW` on Windows. See [IDENTITY.md](IDENTITY.md).
+
 Back up the catalog with `coldshelf backup`, which copies a live catalog consistently, verifies the copy and never overwrites an existing file. Do not copy the database and its WAL files one by one while ColdShelf runs. JSON and CSV exports are portable views of each drive's latest snapshot, not complete backups. See [RECOVERY.md](RECOVERY.md).
 
 An imported catalog is treated as untrusted structured data. ColdShelf requires

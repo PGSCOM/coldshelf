@@ -74,6 +74,8 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return diffCommand(args[1:], stdout, stderr)
 	case "errors":
 		return errorsCommand(args[1:], stdout, stderr)
+	case "identity":
+		return identityCommand(args[1:], stdout, stderr)
 	case "label":
 		return labelCommand(args[1:], stdout, stderr)
 	case "export":
@@ -126,12 +128,13 @@ func printUsage(w io.Writer) {
 
 Usage:
   coldshelf serve [--db PATH] [--listen 127.0.0.1:4877] [--open]
-  coldshelf scan PATH [--name NAME] [--drive ID] [--hash none|quick|full]
-  coldshelf verify DRIVE --path MOUNT [--resume] [--allow-unhashed] [--json]
+  coldshelf scan PATH [--name NAME] [--drive ID] [--hash none|quick|full] [--force-identity]
+  coldshelf verify DRIVE --path MOUNT [--resume] [--allow-unhashed] [--force-identity] [--json]
   coldshelf search QUERY [--drive ID] [--json]
   coldshelf drives [--json]
   coldshelf diff DRIVE --from SNAPSHOT --to SNAPSHOT [--json]
   coldshelf errors DRIVE [--snapshot N] [--limit N] [--json]
+  coldshelf identity DRIVE [--path MOUNT [--adopt [--yes]]] [--json]
   coldshelf label DRIVE [--out label.svg]
   coldshelf export [--format json|csv] [--out FILE]
   coldshelf manifest DRIVE [--snapshot ID] [--out FILE] [--allow-unhashed]
@@ -209,9 +212,10 @@ func scanCommand(args []string, stdout, stderr io.Writer) error {
 	tags := flags.String("tags", "", "comma-separated tags")
 	hashMode := flags.String("hash", "none", "none, quick, or full")
 	jsonOutput := flags.Bool("json", false, "print machine-readable JSON")
+	forceIdentity := flags.Bool("force-identity", false, "scan even if the mount's physical identity belongs to another drive")
 	var excludes stringListFlag
 	flags.Var(&excludes, "exclude", "glob to exclude; repeatable")
-	if err := flags.Parse(interspersed(args, "json")); err != nil {
+	if err := flags.Parse(interspersed(args, "json", "force-identity")); err != nil {
 		return err
 	}
 	if flags.NArg() != 1 {
@@ -242,8 +246,15 @@ func scanCommand(args []string, stdout, stderr io.Writer) error {
 
 	var drive catalog.Drive
 	if *driveRef != "" {
-		drive, err = c.ResolveDrive(ctx, *driveRef)
-	} else {
+		if drive, err = c.ResolveDrive(ctx, *driveRef); err != nil {
+			return err
+		}
+	}
+	identities, err := checkMountIdentity(ctx, c, drive, root, *forceIdentity, stderr)
+	if err != nil {
+		return err
+	}
+	if drive.ID == "" {
 		driveName := strings.TrimSpace(*name)
 		if driveName == "" {
 			driveName = defaultDriveName(root)
@@ -291,6 +302,9 @@ func scanCommand(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 	completed = true
+	if !*forceIdentity {
+		recordMountIdentity(c, drive.ID, identities, stderr)
+	}
 	if *jsonOutput {
 		return json.NewEncoder(stdout).Encode(struct {
 			Drive    catalog.Drive    `json:"drive"`
@@ -311,12 +325,13 @@ func verifyCommand(args []string, stdout, stderr io.Writer) error {
 	mount := flags.String("path", "", "directory where the drive is mounted (mount it read-only)")
 	resume := flags.Bool("resume", false, "continue the drive's latest verification if it was interrupted")
 	allowUnhashed := flags.Bool("allow-unhashed", false, "exit 0 even if some files have no full hash and could not be verified")
+	forceIdentity := flags.Bool("force-identity", false, "verify even if the mount's physical identity says it is another drive")
 	jsonOutput := flags.Bool("json", false, "print machine-readable JSON")
-	if err := flags.Parse(interspersed(args, "resume", "allow-unhashed", "json")); err != nil {
+	if err := flags.Parse(interspersed(args, "resume", "allow-unhashed", "force-identity", "json")); err != nil {
 		return err
 	}
 	if flags.NArg() != 1 || strings.TrimSpace(*mount) == "" {
-		return errors.New("usage: coldshelf verify DRIVE --path MOUNT [--resume] [--allow-unhashed] [--json]")
+		return errors.New("usage: coldshelf verify DRIVE --path MOUNT [--resume] [--allow-unhashed] [--force-identity] [--json]")
 	}
 	c, err := catalog.Open(*dbPath)
 	if err != nil {
@@ -332,7 +347,7 @@ func verifyCommand(args []string, stdout, stderr io.Writer) error {
 	started := time.Now()
 	var reported time.Time
 	var last verify.Progress
-	run, runErr := verify.Run(ctx, c, drive.ID, verify.Options{Mount: *mount, Resume: *resume, OnFile: func(progress verify.Progress) {
+	run, runErr := verify.Run(ctx, c, drive.ID, verify.Options{Mount: *mount, Resume: *resume, ForceIdentity: *forceIdentity, Identify: identifyWarning(stderr), OnFile: func(progress verify.Progress) {
 		last = progress
 		if !*jsonOutput && time.Since(reported) >= 250*time.Millisecond {
 			reported = time.Now()

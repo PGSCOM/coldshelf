@@ -199,7 +199,7 @@ async function openDrive(id, path = "") {
   $("#drive-label").href = `/api/drives/${encodeURIComponent(id)}/label.svg`;
   $("#history-panel").classList.add("hidden");
   showView("drive");
-  await Promise.all([loadEntries(path), loadSnapshots(), loadVerification()]);
+  await Promise.all([loadEntries(path), loadSnapshots(), loadVerification(), loadIdentity()]);
 }
 
 async function loadVerification() {
@@ -221,6 +221,37 @@ async function loadVerification() {
   } catch (error) {
     status.textContent = `Could not load verifications: ${error.message}`;
   }
+}
+
+async function loadIdentity() {
+  const drive = state.selectedDrive;
+  const status = $("#identity-status");
+  status.classList.remove("identity-conflict");
+  status.textContent = "Loading…";
+  try {
+    const report = await api(`/api/drives/${encodeURIComponent(drive.id)}/identity`);
+    if (state.selectedDrive !== drive) return;
+    status.textContent = identitySummary(report);
+    status.classList.toggle("identity-conflict", report.conflicts > 0);
+  } catch (error) {
+    status.textContent = `Could not load identity: ${error.message}`;
+  }
+}
+
+// One line: the strongest recorded identities, and any volume identity
+// another drive also recorded (a clone), which never decides. A disk
+// identity shared by partitions of one disk is not a conflict.
+function identitySummary(report) {
+  const strong = report.stored.filter((item) => item.strong);
+  if (!strong.length) return "Not recorded yet · a scan or verify of the drive's mount point records it";
+  const parts = strong.slice(0, 2).map((item) => `${item.kind.replace("_", " ")} ${item.value}`);
+  if (strong.length > 2) parts.push(`${strong.length - 2} more`);
+  const shared = report.stored.filter((item) => item.conflict);
+  if (shared.length) {
+    const names = [...new Set(shared.flatMap((item) => item.shared_with.map((other) => other.name)))];
+    parts.push(`Conflict: ${shared.length} shared with ${names.join(", ")}, not used to identify`);
+  }
+  return parts.join(" · ");
 }
 
 function problemCount(run) {

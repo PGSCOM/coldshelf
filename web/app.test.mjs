@@ -143,3 +143,24 @@ test("verifyProblemsHTML tags each row with a known outcome only", () => {
   assert.match(html, /data-outcome="unknown"/);
   assert.ok(!html.includes('data-outcome="x'));
 });
+
+test("identitySummary shows the strongest identities and names conflicts", () => {
+  const harness = createHarness();
+  assert.match(harness.context.identitySummary({ stored: [{ kind: "fs_label", value: "BACKUP", strong: false }], conflicts: 0 }), /^Not recorded yet/);
+  const summary = harness.context.identitySummary({
+    conflicts: 1,
+    stored: [
+      { kind: "wwn", value: "0x5000", strong: true, conflict: false, shared_with: [{ id: "drv_3", name: "Other partition" }] },
+      { kind: "fs_uuid", value: "1234-ABCD", strong: true, conflict: true, shared_with: [{ id: "drv_2", name: "Clone" }] },
+      { kind: "part_uuid", value: "p-1", strong: true, conflict: false },
+      { kind: "fs_label", value: "BACKUP", strong: false, conflict: false },
+    ],
+  });
+  assert.equal(summary, "wwn 0x5000 · fs uuid 1234-ABCD · 1 more · Conflict: 1 shared with Clone, not used to identify");
+  // Partitions of one disk share disk identities: not a conflict.
+  const partitions = harness.context.identitySummary({
+    conflicts: 0,
+    stored: [{ kind: "wwn", value: "0x5000", strong: true, conflict: false, shared_with: [{ id: "drv_3", name: "Other partition" }] }],
+  });
+  assert.equal(partitions, "wwn 0x5000");
+});
