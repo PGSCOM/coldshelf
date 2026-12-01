@@ -245,15 +245,19 @@ test("api keeps the error payload so only identity refusals offer the override",
 
 test("smartSummary presents SMART as an indicator and lists warnings", () => {
   const harness = createHarness();
-  assert.match(harness.context.smartSummary(undefined), /^Never read/);
+  assert.match(harness.context.smartSummary([]), /^Never read/);
   const base = { captured_at: "2026-11-30T10:00:00Z", available: true, warnings: [], power_on_hours: 1234, temperature_c: 34 };
-  assert.match(harness.context.smartSummary(base), / · no warnings · 1\D?234 h on · 34 °C · an indicator, not a guarantee$/);
-  assert.match(harness.context.smartSummary({ ...base, available: false }), /not available through this connection; try --type sat$/);
-  const warned = harness.context.smartSummary({ ...base, warnings: ["8 reallocated sectors", "2 pending sectors"] });
+  const none = { captured_at: "2026-12-01T10:00:00Z", available: false, warnings: [] };
+  assert.match(harness.context.smartSummary([base]), / · no warnings · 1\D?234 h on · 34 °C · an indicator, not a guarantee$/);
+  assert.match(harness.context.smartSummary([none]), /^Latest read .* not available through this connection; try --type sat$/);
+  const failing = { ...base, warnings: ["8 reallocated sectors", "2 pending sectors"] };
+  const warned = harness.context.smartSummary([failing]);
   assert.match(warned, / · 8 reallocated sectors · 2 pending sectors$/);
   assert.doesNotMatch(warned, /guarantee/);
+  // A later read without SMART data never hides the last real warnings.
+  assert.match(harness.context.smartSummary([none, failing]), / · 8 reallocated sectors · 2 pending sectors · latest read .* not available through this connection/);
   // Values smartctl did not report are left out, never shown as zero.
-  assert.doesNotMatch(harness.context.smartSummary({ ...base, power_on_hours: null, temperature_c: null }), / h on|°C/);
+  assert.doesNotMatch(harness.context.smartSummary([{ ...base, power_on_hours: null, temperature_c: null }]), / h on|°C/);
 });
 
 test("eventsSummary puts one event per line", () => {

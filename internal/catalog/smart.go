@@ -97,22 +97,41 @@ func (c *Catalog) SmartReports(ctx context.Context, driveID string, limit int) (
 	return c.smartReports(ctx, `drive_id=?`, driveID, limit)
 }
 
-// LatestSmartWarnings returns the warnings of the drive's latest SMART
-// report: empty when it has none or was never read. Due uses it to apply the
-// shorter verification cadence.
-func (c *Catalog) LatestSmartWarnings(ctx context.Context, driveID string) ([]string, error) {
-	reports, err := c.SmartReports(ctx, driveID, 1)
-	if err != nil || len(reports) == 0 {
+// LatestSmartData returns the drive's latest report that has health data,
+// or nil. A later read through a connection without SMART does not replace
+// it: a missing reading never cancels a real warning.
+func (c *Catalog) LatestSmartData(ctx context.Context, driveID string) (*SmartReport, error) {
+	// ponytail: looks at the latest 1000 reports; a drive read through a
+	// SMART-less bridge more often than that since its last real report
+	// counts as never read.
+	reports, err := c.SmartReports(ctx, driveID, 1000)
+	if err != nil {
 		return nil, err
 	}
-	return reports[0].Warnings, nil
+	for _, report := range reports {
+		if report.Available {
+			return &report, nil
+		}
+	}
+	return nil, nil
 }
 
+// LatestSmartWarnings returns the warnings of the drive's latest SMART report
+// with health data (see LatestSmartData): empty when it has none or the drive
+// was never read. Due uses it to apply the shorter verification cadence.
+func (c *Catalog) LatestSmartWarnings(ctx context.Context, driveID string) ([]string, error) {
+	report, err := c.LatestSmartData(ctx, driveID)
+	if err != nil || report == nil {
+		return nil, err
+	}
+	return report.Warnings, nil
+}
+
+// smartReports parses each report from smartctl's stored output, so fields
+// and warnings added later apply to old reports too. The columns hold the
+// main counters for SQL use.
 func (c *Catalog) smartReports(ctx context.Context, where string, arg any, limit int) ([]SmartReport, error) {
-	rows, err := c.db.QueryContext(ctx, `SELECT id, drive_id, captured_at, passed, power_on_hours, reallocated, pending,
-			offline_uncorrectable, udma_crc_errors, temperature_c,
-			COALESCE(json_extract(raw_json, '$.device.name'), ''), COALESCE(json_extract(raw_json, '$.model_name'), ''),
-			COALESCE(json_extract(raw_json, '$.serial_number'), ''),
+	rows, err := c.db.QueryContext(ctx, `SELECT id, drive_id, captured_at, raw_json,
 			(SELECT p.udma_crc_errors FROM smart_reports p WHERE p.drive_id=s.drive_id AND p.id<s.id
 				AND p.udma_crc_errors IS NOT NULL ORDER BY p.id DESC LIMIT 1)
 		FROM smart_reports s WHERE `+where+` ORDER BY id DESC LIMIT ?`, arg, limit)
@@ -124,18 +143,15 @@ func (c *Catalog) smartReports(ctx context.Context, where string, arg any, limit
 	for rows.Next() {
 		var item SmartReport
 		var captured int64
-		var passed sql.NullBool
-		var hours, reallocated, pending, offline, crc, temperature, previous sql.NullInt64
-		if err := rows.Scan(&item.ID, &item.DriveID, &captured, &passed, &hours, &reallocated, &pending,
-			&offline, &crc, &temperature, &item.Device, &item.Model, &item.Serial, &previous); err != nil {
+		var raw string
+		var previous sql.NullInt64
+		if err := rows.Scan(&item.ID, &item.DriveID, &captured, &raw, &previous); err != nil {
 			return nil, fmt.Errorf("read SMART report: %w", err)
 		}
-		item.CapturedAt = time.Unix(captured, 0).UTC()
-		if passed.Valid {
-			item.Passed = &passed.Bool
+		if item.Report, err = smart.Parse([]byte(raw)); err != nil {
+			return nil, fmt.Errorf("SMART report %d: %w", item.ID, err)
 		}
-		item.PowerOnHours, item.Reallocated, item.Pending = nullIntPointer(hours), nullIntPointer(reallocated), nullIntPointer(pending)
-		item.OfflineUncorrectable, item.UDMACRCErrors, item.TemperatureC = nullIntPointer(offline), nullIntPointer(crc), nullIntPointer(temperature)
+		item.CapturedAt = time.Unix(captured, 0).UTC()
 		item.Available = item.Report.Available()
 		item.Warnings = smart.Warnings(item.Report, &smart.Report{UDMACRCErrors: nullIntPointer(previous)})
 		if item.Warnings == nil {

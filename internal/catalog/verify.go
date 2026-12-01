@@ -136,7 +136,17 @@ func (c *Catalog) StartVerifyRun(ctx context.Context, driveID string, snapshotID
 		now := time.Now().Unix()
 		oldest, newest := staleBounds(now)
 		// Writing first takes the write lock, so the check below cannot race
-		// with another process starting a run.
+		// with another process starting a run. Each abandoned run gets its
+		// "interrupted" event, like a run that stopped by itself.
+		if _, err := tx.ExecContext(ctx, `INSERT INTO drive_events(drive_id, kind, at, detail)
+			SELECT drive_id, 'verified', ?, json_object('summary', 'Verification '||id||' interrupted: '||
+				CASE WHEN failure='' THEN ? ELSE failure END, 'run_id', id, 'snapshot_id', snapshot_id, 'status', 'interrupted',
+				'files_ok', files_ok, 'problems', files_corrupt+files_modified+files_missing+files_unreadable,
+				'unhashed', files_unhashed, 'failure', CASE WHEN failure='' THEN ? ELSE failure END)
+			FROM verify_runs WHERE drive_id=? AND status='running' AND `+staleHeartbeat+` ORDER BY id`,
+			now, abandonedFailure, abandonedFailure, driveID, oldest, newest); err != nil {
+			return fmt.Errorf("record abandoned verification: %w", err)
+		}
 		if _, err := tx.ExecContext(ctx, `UPDATE verify_runs SET status='interrupted', updated_at=?,
 			failure=CASE WHEN failure='' THEN ? ELSE failure END
 			WHERE drive_id=? AND status='running' AND `+staleHeartbeat, now, abandonedFailure, driveID, oldest, newest); err != nil {

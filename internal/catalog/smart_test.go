@@ -89,7 +89,7 @@ func TestSmartReportsWarningsAndHistory(t *testing.T) {
 	}
 	// A bridge without SMART passthrough: stored, all values NULL, no
 	// warnings, and the CRC comparison skips it.
-	unavailable, err := addFixture(t, db, drive.ID, "usb-nosmart.json")
+	unavailable, err := addFixture(t, db, drive.ID, "scsi-nosmart.json")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,7 +100,8 @@ func TestSmartReportsWarningsAndHistory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"SMART overall self-assessment FAILED", "2048 reallocated sectors", "16 pending sectors",
+	want := []string{"SMART overall self-assessment FAILED", "attributes at or below threshold now: 5 Reallocated_Sector_Ct",
+		"the device error log has error records", "the device self-test log has errors", "2048 reallocated sectors", "16 pending sectors",
 		"16 offline uncorrectable sectors", "UDMA CRC errors rose from 0 to 7 (check the cable or USB bridge)"}
 	if strings.Join(failing.Warnings, "|") != strings.Join(want, "|") {
 		t.Fatalf("failing warnings = %q", failing.Warnings)
@@ -108,8 +109,19 @@ func TestSmartReportsWarningsAndHistory(t *testing.T) {
 	if warnings, err := db.LatestSmartWarnings(ctx, drive.ID); err != nil || len(warnings) != len(want) {
 		t.Fatalf("latest warnings: %v, %v", warnings, err)
 	}
+	// The same disk read later through a bridge without SMART: a missing
+	// reading never cancels the warnings.
+	if _, err := addFixture(t, db, drive.ID, "scsi-nosmart.json"); err != nil {
+		t.Fatal(err)
+	}
+	if warnings, err := db.LatestSmartWarnings(ctx, drive.ID); err != nil || len(warnings) != len(want) {
+		t.Fatalf("warnings after an unavailable read: %v, %v", warnings, err)
+	}
+	if last, err := db.LatestSmartData(ctx, drive.ID); err != nil || last == nil || last.ID != failing.ID {
+		t.Fatalf("latest data: %#v, %v", last, err)
+	}
 	history, err := db.SmartReports(ctx, drive.ID, 10)
-	if err != nil || len(history) != 3 || history[0].ID != failing.ID || history[2].ID != healthy.ID || len(history[0].Warnings) != len(want) {
+	if err != nil || len(history) != 4 || history[1].ID != failing.ID || history[3].ID != healthy.ID || len(history[1].Warnings) != len(want) {
 		t.Fatalf("history: %#v, %v", history, err)
 	}
 	var raw string
@@ -117,8 +129,8 @@ func TestSmartReportsWarningsAndHistory(t *testing.T) {
 		t.Fatalf("raw smartctl output not kept: %v", err)
 	}
 	events, err := db.DriveEvents(ctx, drive.ID, 10)
-	if err != nil || len(events) != 3 || events[0].Kind != catalog.EventSmart || !strings.Contains(events[0].Summary, "5 warning(s)") ||
-		events[1].Summary != "SMART not available through this connection" || events[2].Summary != "SMART: no warnings" {
+	if err != nil || len(events) != 4 || events[1].Kind != catalog.EventSmart || !strings.Contains(events[1].Summary, "8 warning(s)") ||
+		events[2].Summary != "SMART not available through this connection" || events[3].Summary != "SMART: no warnings" {
 		t.Fatalf("smart events: %#v, %v", events, err)
 	}
 	if _, err := addFixture(t, db, "drv_missing", "healthy.json"); err == nil {

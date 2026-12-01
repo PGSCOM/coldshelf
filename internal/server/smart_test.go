@@ -55,7 +55,7 @@ func TestDriveSmartAndEventsEndpoints(t *testing.T) {
 	}
 	var reports []catalog.SmartReport
 	if code := get("/api/drives/"+drive.ID+"/smart?limit=1", &reports); code != http.StatusOK || len(reports) != 1 ||
-		len(reports[0].Warnings) != 5 || reports[0].Passed == nil || *reports[0].Passed {
+		len(reports[0].Warnings) != 8 || reports[0].Passed == nil || *reports[0].Passed {
 		t.Fatalf("smart: %d %#v", code, reports)
 	}
 	var events []catalog.DriveEvent

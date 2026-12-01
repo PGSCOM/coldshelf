@@ -44,7 +44,7 @@ func TestReadParsesOutputWhenOnlyDiskProblemBitsAreSet(t *testing.T) {
 		t.Fatalf("smartctl args = %q", args)
 	}
 
-	argsFile = fakeSmartctl(t, "usb-nosmart.json", 4) // bit 2: a SMART command failed
+	argsFile = fakeSmartctl(t, "scsi-nosmart.json", 4) // bit 2: a SMART command failed
 	if _, err := Read(context.Background(), "/dev/sdc", "auto"); err != nil {
 		t.Fatalf("bridge without SMART: %v", err)
 	}
@@ -59,15 +59,16 @@ func TestReadRefusesWhenNothingWasRead(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "Unknown USB bridge") || !strings.Contains(err.Error(), "exit status 1") {
 		t.Fatalf("unknown bridge: %v", err)
 	}
-	fakeSmartctl(t, "unknown-bridge.json", 2) // device open failed
-	if _, err := Read(context.Background(), "/dev/sdc", ""); err == nil {
-		t.Fatal("open failure accepted")
+	fakeSmartctl(t, "usb-nosmart.json", 2) // IDENTIFY failed behind a bridge: bit 1
+	if _, err := Read(context.Background(), "/dev/sdc", "sat"); err == nil || !strings.Contains(err.Error(), "Read Device Identity failed") {
+		t.Fatalf("identify failure accepted: %v", err)
 	}
 }
 
 func TestReadValidatesArgumentsAndMissingSmartctl(t *testing.T) {
 	argsFile := fakeSmartctl(t, "healthy.json", 0)
-	for _, call := range [][2]string{{"-a", ""}, {"", ""}, {"/dev/sdb", "-T permissive"}, {"/dev/sdb", "SAT"}} {
+	for _, call := range [][2]string{{"-a", ""}, {"", ""}, {"/dev/sdb", "-T permissive"}, {"/dev/sdb", "SAT"},
+		{"/dev/sdb", "jmb39x,0,force"}, {"/dev/sdb", "jms56x,1,s34,force"}, {"/dev/sdb", "intelliprop,1+sat"}, {"/dev/sdb", "usbjmicron,x"}} {
 		if _, err := Read(context.Background(), call[0], call[1]); err == nil {
 			t.Fatalf("accepted device %q type %q", call[0], call[1])
 		}

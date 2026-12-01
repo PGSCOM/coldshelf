@@ -273,13 +273,13 @@ async function loadHealth() {
   smart.classList.remove("smart-warning");
   smart.textContent = events.textContent = "Loading…";
   try {
-    const [[report], recent] = await Promise.all([
-      api(`/api/drives/${encodeURIComponent(drive.id)}/smart?limit=1`),
+    const [reports, recent] = await Promise.all([
+      api(`/api/drives/${encodeURIComponent(drive.id)}/smart?limit=50`),
       api(`/api/drives/${encodeURIComponent(drive.id)}/events?limit=4`),
     ]);
     if (state.selectedDrive !== drive) return;
-    smart.textContent = smartSummary(report);
-    smart.classList.toggle("smart-warning", Boolean(report?.warnings.length));
+    smart.textContent = smartSummary(reports);
+    smart.classList.toggle("smart-warning", Boolean(reports.find((report) => report.available)?.warnings.length));
     events.textContent = eventsSummary(recent);
   } catch (error) {
     smart.textContent = events.textContent = `Could not load drive health: ${error.message}`;
@@ -287,15 +287,23 @@ async function loadHealth() {
 }
 
 // SMART is shown as an indicator only: a clean report never reads as proof.
-function smartSummary(report) {
-  if (!report) return "Never read · coldshelf smart DRIVE --device /dev/sdX stores a report";
-  const date = formatDate(report.captured_at);
-  if (!report.available) return `${date} · not available through this connection; try --type sat`;
-  if (report.warnings.length) return [date, ...report.warnings].join(" · ");
-  const parts = [date, "no warnings"];
-  if (report.power_on_hours != null) parts.push(`${formatCount(report.power_on_hours)} h on`);
-  if (report.temperature_c != null) parts.push(`${report.temperature_c} °C`);
-  parts.push("an indicator, not a guarantee");
+// reports are newest first; the latest one with data is summarized, so a
+// later read through a connection without SMART never hides its warnings.
+function smartSummary(reports) {
+  const [latest] = reports;
+  if (!latest) return "Never read · coldshelf smart DRIVE --device /dev/sdX stores a report";
+  const data = reports.find((report) => report.available);
+  const unavailable = `${formatDate(latest.captured_at)} not available through this connection; try --type sat`;
+  if (!data) return `Latest read ${unavailable}`;
+  const parts = [formatDate(data.captured_at)];
+  if (data.warnings.length) parts.push(...data.warnings);
+  else {
+    parts.push("no warnings");
+    if (data.power_on_hours != null) parts.push(`${formatCount(data.power_on_hours)} h on`);
+    if (data.temperature_c != null) parts.push(`${data.temperature_c} °C`);
+    parts.push("an indicator, not a guarantee");
+  }
+  if (data !== latest) parts.push(`latest read ${unavailable}`);
   return parts.join(" · ");
 }
 

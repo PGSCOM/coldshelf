@@ -26,7 +26,7 @@
         "severity": "error"
       }
     ],
-    "exit_status": 4
+    "exit_status": 2
   },
   "device": {
     "name": "/dev/sdc",

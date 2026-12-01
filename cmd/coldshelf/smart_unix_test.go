@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/CAOShurong/coldshelf/internal/catalog"
+	"github.com/CAOShurong/coldshelf/internal/device"
 )
 
 // useFakeSmartctl puts a smartctl first on PATH that prints a captured
@@ -61,14 +62,22 @@ func TestSmartAndEventsCommands(t *testing.T) {
 		!strings.Contains(out, "UDMA CRC errors rose from 0 to 7") {
 		t.Fatalf("failing: exit %d %v\n%s", exitCode(err), err, out)
 	}
-	out, err = smartRun("usb-nosmart.json", 4, "--json")
+	out, err = smartRun("scsi-nosmart.json", 4, "--json")
 	var stored catalog.SmartReport
 	if exitCode(err) != 2 || !strings.Contains(err.Error(), "no SMART data") || json.Unmarshal([]byte(out), &stored) != nil || stored.Available || stored.Passed != nil {
 		t.Fatalf("bridge without SMART: exit %d %v\n%s", exitCode(err), err, out)
 	}
+	// A missing reading shows the last real one instead of hiding it.
+	out, err = smartRun("scsi-nosmart.json", 4)
+	if exitCode(err) != 2 || !strings.Contains(out, "Health:       NOT AVAILABLE") || !strings.Contains(out, "Last data:    report 2 of") ||
+		!strings.Contains(out, "WARNING: SMART overall self-assessment FAILED") {
+		t.Fatalf("unavailable text: exit %d\n%s", exitCode(err), out)
+	}
 	// Nothing read: an error, with the USB hint, and no report stored.
-	if _, err := smartRun("unknown-bridge.json", 1); exitCode(err) != 1 || !strings.Contains(err.Error(), "Unknown USB bridge") || !strings.Contains(err.Error(), "--type sat") {
-		t.Fatalf("unknown bridge: %v", err)
+	for fixture, exit := range map[string]int{"unknown-bridge.json": 1, "usb-nosmart.json": 2} {
+		if _, err := smartRun(fixture, exit); exitCode(err) != 1 || !strings.Contains(err.Error(), "could not read") || !strings.Contains(err.Error(), "--type sat") {
+			t.Fatalf("%s: %v", fixture, err)
+		}
 	}
 
 	var stdout bytes.Buffer
@@ -76,7 +85,7 @@ func TestSmartAndEventsCommands(t *testing.T) {
 		t.Fatal(err)
 	}
 	var history []catalog.SmartReport
-	if err := json.Unmarshal(stdout.Bytes(), &history); err != nil || len(history) != 3 || history[0].Available || len(history[1].Warnings) != 5 {
+	if err := json.Unmarshal(stdout.Bytes(), &history); err != nil || len(history) != 4 || history[0].Available || len(history[2].Warnings) != 8 {
 		t.Fatalf("history: %v %s", err, stdout.String())
 	}
 	stdout.Reset()
@@ -90,7 +99,7 @@ func TestSmartAndEventsCommands(t *testing.T) {
 		t.Fatal(err)
 	}
 	lines := strings.Split(strings.TrimSpace(stdout.String()), "\n")
-	if len(lines) != 5 || !strings.Contains(lines[1], "smart     SMART not available") || !strings.Contains(lines[4], "scanned   Snapshot 1 complete: 1 files") {
+	if len(lines) != 6 || !strings.Contains(lines[1], "smart     SMART not available") || !strings.Contains(lines[5], "scanned   Snapshot 1 complete: 1 files") {
 		t.Fatalf("events:\n%s", stdout.String())
 	}
 	stdout.Reset()
@@ -103,11 +112,94 @@ func TestSmartAndEventsCommands(t *testing.T) {
 	}
 }
 
+// The disk smartctl reads must be the drive's: a disk recorded for another
+// drive is refused unless forced, and --from-json stores saved output.
+func TestSmartIdentityAndFromJSON(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "catalog.db")
+	c, err := catalog.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	a, err := c.CreateDrive(ctx, catalog.NewDrive{Name: "A"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := c.CreateDrive(ctx, catalog.NewDrive{Name: "B"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.RecordIdentities(ctx, a.ID, []device.Identity{{Kind: device.WWN, Value: "0x5000cca111111111"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.RecordIdentities(ctx, b.ID, []device.Identity{{Kind: device.DiskSerial, Value: "ata-WDC_WUH721818ALE6L4_3GHXXXXX"}}); err != nil {
+		t.Fatal(err)
+	}
+	c.Close()
+	fixture, err := filepath.Abs(filepath.Join("..", "..", "internal", "smart", "testdata", "healthy.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	smartFrom := func(drive string, extra ...string) (string, error) {
+		var stdout bytes.Buffer
+		err := run(append([]string{"smart", drive, "--from-json", fixture, "--db", dbPath}, extra...), &stdout, io.Discard)
+		return stdout.String(), err
+	}
+	count := func(driveID string) int {
+		c, err := catalog.Open(dbPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		reports, err := c.SmartReports(ctx, driveID, 100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(reports)
+	}
+	// healthy.json is B's disk (serial 3GHXXXXX).
+	if _, err := smartFrom("A"); exitCode(err) != 1 || !strings.Contains(err.Error(), `"B"`) || count(a.ID) != 0 {
+		t.Fatalf("other drive's disk: %v", err)
+	}
+	if out, err := smartFrom("B"); err != nil || !strings.Contains(out, "Identity:     matches") || count(b.ID) != 1 {
+		t.Fatalf("own disk from JSON: %v\n%s", err, out)
+	}
+	if out, err := smartFrom("A", "--force-identity"); err != nil || !strings.Contains(out, "stored with --force-identity") || count(a.ID) != 1 {
+		t.Fatalf("forced: %v\n%s", err, out)
+	}
+	// A disk recorded nowhere, on a drive with disk identities: stored, exit 2.
+	other := filepath.Join(dir, "other.json")
+	raw, err := os.ReadFile(fixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw = bytes.ReplaceAll(bytes.ReplaceAll(raw, []byte("3GHXXXXX"), []byte("ZZZZZZZZ")), []byte(`"id": 41234567890`), []byte(`"id": 1`))
+	if err := os.WriteFile(other, raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var stdout bytes.Buffer
+	err = run([]string{"smart", "B", "--from-json", other, "--db", dbPath}, &stdout, io.Discard)
+	if exitCode(err) != 2 || !strings.Contains(err.Error(), "may not be this drive") || count(b.ID) != 2 {
+		t.Fatalf("unknown disk: %v\n%s", err, stdout.String())
+	}
+	// Output of a read that failed is refused, never stored.
+	bridge, err := filepath.Abs(filepath.Join("..", "..", "internal", "smart", "testdata", "unknown-bridge.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := run([]string{"smart", "B", "--from-json", bridge, "--db", dbPath}, io.Discard, io.Discard); exitCode(err) != 1 || count(b.ID) != 2 {
+		t.Fatalf("failed read from JSON: %v", err)
+	}
+}
+
 func TestParseSmartOptions(t *testing.T) {
 	for _, args := range [][]string{
 		{"Archive"}, // neither --device nor --history
-		{"Archive", "--device", "/dev/sdb", "--history"}, // both
-		{"--device", "/dev/sdb"},                         // no drive
+		{"Archive", "--device", "/dev/sdb", "--history"},        // both
+		{"Archive", "--device", "/dev/sdb", "--from-json", "-"}, // both
+		{"--device", "/dev/sdb"},                                // no drive
+		{"Archive", "--device", "/dev/sdb", "--type", "jmb39x,0,force"},
 	} {
 		if _, err := parseSmartOptions(args, io.Discard); err == nil {
 			t.Fatalf("accepted %q", args)
