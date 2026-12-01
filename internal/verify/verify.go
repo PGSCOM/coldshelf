@@ -204,21 +204,8 @@ func Start(ctx context.Context, c *catalog.Catalog, driveID string, options Opti
 		return nil, fmt.Errorf("%w: snapshot %d of drive %s has no full SHA-256 hashes, so nothing can be verified; rescan it with --hash full, or import it with --trust-full-hashes",
 			ErrRefused, run.SnapshotID, drive.Name)
 	}
-	// Physical identity can only refuse or add confidence: the content check
-	// below runs even after a match (defense in depth).
-	identify := options.Identify
-	if identify == nil {
-		identify = device.Identify
-	}
-	identities, _ := identify(mount) // best effort: unreadable means unknown
-	check, err := c.CheckIdentity(ctx, drive.ID, identities)
+	identities, err := CheckDrive(ctx, c, drive, run.SnapshotID, mount, root, options.Identify, options.ForceIdentity)
 	if err != nil {
-		return nil, err
-	}
-	if err := check.Err(drive.Name, mount); err != nil && !options.ForceIdentity {
-		return nil, fmt.Errorf("%w: %w", ErrRefused, err)
-	}
-	if err := looksLikeDrive(ctx, c, root, run.SnapshotID, drive.Name, mount); err != nil {
 		return nil, err
 	}
 	if options.Resume {
@@ -244,6 +231,31 @@ func Start(ctx context.Context, c *catalog.Catalog, driveID string, options Opti
 	return &Session{v}, nil
 }
 
+// CheckDrive refuses (ErrRefused), before anything is read, a mount whose
+// physical identity says it is another drive (unless force) or on which most
+// of the snapshot's top-level entries are absent. Physical identity can only
+// refuse or add confidence: the content check runs even after a match
+// (defense in depth). identify nil means device.Identify; it returns the
+// mount's identities, read best effort.
+func CheckDrive(ctx context.Context, c *catalog.Catalog, drive catalog.Drive, snapshotID int64, mount string, root *os.Root,
+	identify func(string) ([]device.Identity, error), force bool) ([]device.Identity, error) {
+	if identify == nil {
+		identify = device.Identify
+	}
+	identities, _ := identify(mount) // best effort: unreadable means unknown
+	check, err := c.CheckIdentity(ctx, drive.ID, identities)
+	if err != nil {
+		return nil, err
+	}
+	if err := check.Err(drive.Name, mount); err != nil && !force {
+		return nil, fmt.Errorf("%w: %w", ErrRefused, err)
+	}
+	if err := LooksLikeDrive(ctx, c, root, snapshotID, drive.Name, mount); err != nil {
+		return nil, err
+	}
+	return identities, nil
+}
+
 // CheckContent runs the top-level-entries check of verify against the
 // drive's latest complete snapshot: it reads only names at the top of the
 // mount, never file contents, and returns an ErrRefused error when the mount
@@ -261,14 +273,14 @@ func CheckContent(ctx context.Context, c *catalog.Catalog, driveID, mount string
 		return fmt.Errorf("%w: open mount: %w", ErrRefused, err)
 	}
 	defer root.Close()
-	return looksLikeDrive(ctx, c, root, *drive.LatestSnapshotID, drive.Name, mount)
+	return LooksLikeDrive(ctx, c, root, *drive.LatestSnapshotID, drive.Name, mount)
 }
 
-// looksLikeDrive refuses, before anything is read or recorded, a mount on
+// LooksLikeDrive refuses (ErrRefused), before anything is read or recorded, a mount on
 // which fewer than half of the reference snapshot's top-level entries exist.
 // OS artefacts (lost+found, recycle bins, ...) exist on almost every volume, so
 // they only count when the snapshot has nothing else at the top level.
-func looksLikeDrive(ctx context.Context, c *catalog.Catalog, root *os.Root, snapshotID int64, driveName, mount string) error {
+func LooksLikeDrive(ctx context.Context, c *catalog.Catalog, root *os.Root, snapshotID int64, driveName, mount string) error {
 	// ponytail: samples the first 1000 top-level entries.
 	entries, err := c.ListEntries(ctx, snapshotID, "", 1000, 0)
 	if err != nil {
@@ -406,7 +418,7 @@ func (v *verifier) check(ctx context.Context, entry catalog.Entry) (*catalog.Ver
 	case mode&blockingTypes != 0:
 		return problem("modified", "now a pipe, socket or device; not opened")
 	}
-	file, err := openReadOnly(v.root, name)
+	file, err := OpenReadOnly(v.root, name)
 	if err != nil {
 		return problem("unreadable", err.Error())
 	}
@@ -483,23 +495,26 @@ func (v *verifier) tick() error {
 	return nil
 }
 
-// checkRoot verifies the mount is still the same, readable directory, both
+func (v *verifier) checkRoot() error { return CheckRoot(v.mount, v.rootInfo, v.root) }
+
+// CheckRoot verifies the mount is still the same, readable directory, both
 // by path and through the os.Root handle that every read goes through.
-func (v *verifier) checkRoot() error {
-	byPath, err := os.Stat(v.mount)
+// rootInfo is the mount's os.Stat when the run started.
+func CheckRoot(mount string, rootInfo os.FileInfo, root *os.Root) error {
+	byPath, err := os.Stat(mount)
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrRootUnavailable, err)
 	}
-	byHandle, err := v.root.Stat(".")
+	byHandle, err := root.Stat(".")
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrRootUnavailable, err)
 	}
-	if !os.SameFile(v.rootInfo, byPath) || !os.SameFile(v.rootInfo, byHandle) {
-		return fmt.Errorf("%w: %s now refers to a different directory", ErrRootUnavailable, v.mount)
+	if !os.SameFile(rootInfo, byPath) || !os.SameFile(rootInfo, byHandle) {
+		return fmt.Errorf("%w: %s now refers to a different directory", ErrRootUnavailable, mount)
 	}
 	for _, open := range []func() (*os.File, error){
-		func() (*os.File, error) { return os.Open(v.mount) },
-		func() (*os.File, error) { return v.root.Open(".") },
+		func() (*os.File, error) { return os.Open(mount) },
+		func() (*os.File, error) { return root.Open(".") },
 	} {
 		dir, err := open()
 		if err != nil {

@@ -147,5 +147,5 @@ func CreateFileNoReplace(path string, write func(io.Writer) error) error {
 	if err = errors.Join(err, temp.Sync(), temp.Close()); err != nil {
 		return err
 	}
-	return publishNoReplace(temp.Name(), path)
+	return PublishNoReplace(temp.Name(), path)
 }

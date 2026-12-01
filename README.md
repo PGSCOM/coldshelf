@@ -30,6 +30,7 @@ ColdShelf is one executable with an embedded local web interface. There is no se
 - **Import an existing Everything index.** Windows users can ingest an [Everything File List (EFU)](docs/EFU_IMPORT.md) instead of rescanning.
 - **Merge catalogs from another computer.** Import every complete snapshot while preserving stable drive IDs, with a [dry-run and explicit conflict policy](docs/CATALOG_IMPORT.md).
 - **Catch silent corruption.** `coldshelf verify` re-reads a drive against its full SHA-256 reference and reports corrupt, modified, missing and unreadable files, without ever writing to the drive. See [VERIFY.md](docs/VERIFY.md).
+- **Restore without risk.** `coldshelf restore` copies files from a drive to another disk and verifies every copy against the catalog's SHA-256 while writing it, before it appears. It never writes to the drive and never replaces an existing file. See [RESTORE.md](docs/RESTORE.md).
 - **Know which disk is plugged in.** Scans and verifications record the drive's physical identity (WWN, serial, filesystem UUID, volume serial) and refuse a mount that is another drive. See [IDENTITY.md](docs/IDENTITY.md).
 - **Watch the disk's health.** `coldshelf smart` stores the drive's SMART data (via smartctl) and flags failing self-assessments, bad sectors and rising cable errors; `coldshelf events` lists the drive's scans, verifications and SMART reads. SMART is an indicator, not a guarantee. See [SMART.md](docs/SMART.md).
 - **Know what to plug in this month, and what has one copy.** `coldshelf due` lists drives whose verification is due; `coldshelf redundancy` finds data on fewer than N drives and checks 3-2-1. See [POLICIES.md](docs/POLICIES.md).
@@ -97,6 +98,7 @@ ColdShelf never follows symbolic links and never writes to the scanned path. Per
 coldshelf serve [--db PATH] [--listen 127.0.0.1:4877] [--open]
 coldshelf scan PATH [--name NAME] [--drive ID] [--hash none|quick|full] [--max-rate RATE] [--force-identity]
 coldshelf verify DRIVE --path MOUNT [--resume] [--max-rate RATE] [--allow-unhashed] [--force-identity] [--json]
+coldshelf restore DRIVE --path MOUNT --dest DIR [--prefix P]... [--files-from FILE] [--resume] [--allow-unhashed] [--max-rate RATE] [--force-identity] [--json]
 coldshelf search QUERY [--drive ID] [--json]
 coldshelf drives [--json]
 coldshelf diff DRIVE --from SNAPSHOT --to SNAPSHOT [--json]

@@ -50,8 +50,8 @@ func TestOpenMigratesPreservationVersionOneCatalog(t *testing.T) {
 	}
 
 	migrated := openCatalog(t, path)
-	if got := metadataValue(t, path, "preservation_schema_version"); got != "4" {
-		t.Fatalf("preservation_schema_version = %q, want 4", got)
+	if got := metadataValue(t, path, "preservation_schema_version"); got != "5" {
+		t.Fatalf("preservation_schema_version = %q, want 5", got)
 	}
 	if got := metadataValue(t, path, "schema_version"); got != "2" {
 		t.Fatalf("schema_version = %q, want upstream 2 untouched", got)

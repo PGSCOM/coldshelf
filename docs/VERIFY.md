@@ -7,7 +7,8 @@ bit rot, accidental edits and lost files while you still have other copies.
 ## What it proves, and what it does not
 
 - It **detects; it never repairs.** Restoring a damaged file means copying a
-  good copy from another drive by hand.
+  good copy from another drive, which `coldshelf restore` does with the same
+  checks (see [RESTORE.md](RESTORE.md)).
 - It **never writes to the drive.** Files are opened read-only and nothing is
   renamed, touched or deleted. On Linux, files you own are read with
   `O_NOATIME`, so even access times stay unchanged. The reference hashes in
@@ -148,7 +149,9 @@ run marks it interrupted, and `--resume` continues it. If a process that was
 presumed dead wakes up, it notices on its next heartbeat or commit that the
 run has a new owner and stops without writing. With `--max-rate`, reads are
 split so each throttle wait stays near a second, and heartbeats keep flowing
-at any rate.
+at any rate. A live `coldshelf restore` from the drive (see
+[RESTORE.md](RESTORE.md)) blocks a verify the same way, and the other way
+round.
 
 The drive view shows when another process holds the drive and checks again
 every 15 seconds instead of offering Resume.
