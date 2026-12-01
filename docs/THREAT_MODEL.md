@@ -39,6 +39,10 @@ commits the target migration and merge atomically. Imported complete SHA-256
 values are removed by default because ColdShelf has not reread the source files;
 preserving those claims requires the explicit `--trust-full-hashes` option.
 
+### Automation hooks
+
+`coldshelf auto` (see [AUTOMATION.md](AUTOMATION.md)) never mounts a drive, writes nothing to the catalog for a drive it cannot identify by its recorded physical identity, and never creates a catalog. Hooks are executables chosen by whoever runs `auto` (`--hook`, `--hooks-dir`): they run with that user's rights, without a shell, with a three-variable environment and a 30-second limit, and get the event as JSON on stdin (never in arguments). A hooks directory writable by another user would let that user run code as the ColdShelf user; keep it root-owned. ColdShelf opens no network connection for hooks; a hook that sends a notification is the user's own network choice.
+
 ### Releases
 
 CI tests Windows, macOS, and Linux. Tagged releases contain SHA-256 checksums and a Syft-generated SPDX JSON SBOM. GitHub's release page and workflow history are the distribution source of record.

@@ -406,6 +406,10 @@ func (c *Catalog) inTx(ctx context.Context, what string, fn func(context.Context
 	return nil
 }
 
+// IsBusy reports whether err means another writer kept the catalog locked
+// (SQLITE_BUSY, or ErrCatalogBusy).
+func IsBusy(err error) bool { return isBusy(err) || errors.Is(err, ErrCatalogBusy) }
+
 func isBusy(err error) bool {
 	var sqliteErr *sqlite.Error
 	return errors.As(err, &sqliteErr) && sqliteErr.Code()&0xff == sqlite3.SQLITE_BUSY
