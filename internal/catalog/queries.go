@@ -117,6 +117,15 @@ func scanEntry(row rowScanner) (Entry, error) {
 }
 
 func (c *Catalog) Search(ctx context.Context, query, driveID string, limit int) ([]SearchHit, error) {
+	if driveID == "" {
+		return c.search(ctx, query, "", nil, limit)
+	}
+	return c.search(ctx, query, ` AND d.id=?`, []any{driveID}, limit)
+}
+
+// search runs a full-text query over each drive's latest snapshot, narrowed
+// by an extra SQL condition on e (entries) and d (drives).
+func (c *Catalog) search(ctx context.Context, query, filter string, filterArgs []any, limit int) ([]SearchHit, error) {
 	if limit <= 0 || limit > 500 {
 		limit = 100
 	}
@@ -129,12 +138,8 @@ func (c *Catalog) Search(ctx context.Context, query, driveID string, limit int) 
 		FROM entries_fts
 		JOIN entries e ON e.id=entries_fts.rowid
 		JOIN drives d ON d.latest_snapshot_id=e.snapshot_id
-		WHERE entries_fts MATCH ?`
-	args := []any{fts}
-	if driveID != "" {
-		statement += ` AND d.id=?`
-		args = append(args, driveID)
-	}
+		WHERE entries_fts MATCH ?` + filter
+	args := append([]any{fts}, filterArgs...)
 	statement += ` ORDER BY bm25(entries_fts, 8.0, 1.0), e.name COLLATE NOCASE LIMIT ?`
 	args = append(args, limit)
 	rows, err := c.db.QueryContext(ctx, statement, args...)

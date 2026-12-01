@@ -93,9 +93,11 @@ async function copyPath(path, pathNode) {
 
 function showView(name) {
   $$(".view").forEach((view) => view.classList.toggle("active", view.id === `view-${name}`));
-  $$(".nav-item").forEach((button) => button.classList.toggle("active", button.dataset.view === name));
+  const section = name === "project" ? "projects" : name;
+  $$(".nav-item").forEach((button) => button.classList.toggle("active", button.dataset.view === section));
   if (name === "search") setTimeout(() => $("#search-stage-input").focus(), 60);
   if (name === "duplicates") loadDuplicates();
+  if (name === "projects") loadProjects();
   history.replaceState(null, "", `#${name}`);
 }
 
@@ -776,6 +778,151 @@ async function pollJob(id) {
   } catch (error) { showToast(`Lost scan status: ${error.message}`); }
 }
 
+// Projects: read-only views of `coldshelf project` data (edits stay in the CLI).
+// Copy buckets: rust steps below the project minimum (the risk), a sequential
+// ink ramp at or above it (more copies = darker); the legend names each one.
+const copyTones = { below: ["#a5452a", "#c2593a", "#d36a47", "#d36a47"], met: ["#7f8d7e", "#7f8d7e", "#55645a", "#172019"] };
+let projectRequest = 0;
+
+function rootLabel(root) {
+  return `${root.drive.name}:/${root.path}`;
+}
+
+function projectDates(project) {
+  if (project.started_on && project.ended_on) return `${project.started_on} to ${project.ended_on}`;
+  if (project.started_on) return `since ${project.started_on}`;
+  if (project.ended_on) return `until ${project.ended_on}`;
+  return "";
+}
+
+function projectMeta(project) {
+  return [project.description, projectDates(project), project.tags.join(" · ")].filter(Boolean).join(" · ");
+}
+
+function projectListHTML(projects) {
+  if (!projects.length) {
+    return `<div class="empty-card"><h3>No projects yet.</h3><p>Create one in a terminal with <code>coldshelf project create NAME</code>, then add folders with <code>coldshelf project add-root NAME DRIVE PATH</code>.</p></div>`;
+  }
+  const rows = projects.map((project) => {
+    const roots = project.roots.slice(0, 3).map((root) => `<span>${escapeHTML(rootLabel(root))}</span>`);
+    if (project.roots.length > 3) roots.push(`<span class="subtle">${project.roots.length - 3} more</span>`);
+    return `<tr><td><button type="button" class="text-button project-open" data-project-id="${escapeHTML(project.id)}">${escapeHTML(project.name)}</button></td>
+      <td class="project-roots">${roots.length ? roots.join("") : '<span class="subtle">No folders yet</span>'}</td>
+      <td>${escapeHTML(project.tags.join(", ")) || "—"}</td><td>${escapeHTML(projectDates(project)) || "—"}</td></tr>`;
+  });
+  return `<div class="table-wrap"><table><thead><tr><th>Project</th><th>Folders</th><th>Tags</th><th>Dates</th></tr></thead><tbody>${rows.join("")}</tbody></table></div>`;
+}
+
+function copyBuckets(copies, minCopies) {
+  const labels = ["No valid copy", "1 copy", "2 copies", "3+ copies"];
+  const totalBytes = copies.by_copies.reduce((sum, bucket) => sum + bucket.bytes, 0);
+  const total = totalBytes || copies.contents || 1;
+  return copies.by_copies.map((bucket, index) => ({
+    label: labels[index], contents: bucket.contents, files: bucket.files, bytes: bucket.bytes,
+    share: ((totalBytes ? bucket.bytes : bucket.contents) / total) * 100,
+    below: index < minCopies, tone: (index < minCopies ? copyTones.below : copyTones.met)[index],
+  })).filter((bucket) => bucket.contents > 0);
+}
+
+function projectVerdict(report) {
+  const copies = report.copies;
+  if (!report.roots.length) return { alarm: false, text: "This project has no folders yet." };
+  if (!copies.contents) return { alarm: true, text: "No file under these folders has a full SHA-256, so no copy can be proven yet." };
+  const parts = [];
+  const empty = report.root_reports.filter((root) => !root.scanned || !root.total.files).length;
+  if (empty) parts.push(`${empty} folder${empty === 1 ? "" : "s"} not scanned or matching no file`);
+  if (copies.under_min_copies.contents) parts.push(`${formatCount(copies.under_min_copies.contents)} of ${formatCount(copies.contents)} distinct files have fewer than ${report.min_copies} copies`);
+  if (report.damaged) parts.push(`${formatCount(report.damaged)} damaged file${report.damaged === 1 ? "" : "s"}`);
+  const alarm = parts.length > 0;
+  if (report.unhashed.files) parts.push(`${formatCount(report.unhashed.files)} without a SHA-256 cannot be verified`);
+  if (!parts.length) return { alarm: false, text: `Every file has at least ${report.min_copies} copies on distinct drives.` };
+  return { alarm, text: parts.join(" · ") };
+}
+
+function integritySummary(item) {
+  if (!item.scanned) return "Not scanned yet";
+  const parts = [item.last_verify ? verificationSummary(item.last_verify) : "Never verified"];
+  if (item.last_verify && !item.current) parts.push("against an older snapshot");
+  if (item.retired) parts.push("retired, its copies do not count");
+  return parts.join(" · ");
+}
+
+function projectDetailHTML(report) {
+  const verdict = projectVerdict(report);
+  const copies = report.copies;
+  const under = copies.under_min_copies;
+  const buckets = copyBuckets(copies, report.min_copies);
+  const html = [`<p class="project-verdict${verdict.alarm ? " alarm" : ""}">${escapeHTML(verdict.text)}</p>`];
+  if (report.roots.length) {
+    html.push(`<div class="drive-info-strip project-strip">
+      <div><span>Files</span><strong>${formatCount(report.total.files)} · ${formatBytes(report.total.bytes)}</strong></div>
+      <div><span>Fewest copies</span><strong>${copies.lowest_copies ?? "—"}</strong></div>
+      <div><span>Below ${report.min_copies} copies</span><strong>${formatCount(under.contents)} distinct · ${formatBytes(under.bytes)}</strong></div>
+      <div><span>Damaged · unhashed</span><strong>${formatCount(report.damaged)} · ${formatCount(report.unhashed.files)}</strong></div>
+    </div>`);
+  }
+  if (buckets.length) {
+    const describe = (bucket) => `${bucket.label}: ${formatCount(bucket.contents)} distinct file${bucket.contents === 1 ? "" : "s"}, ${formatBytes(bucket.bytes)}`;
+    html.push(`<section class="project-section"><h2>Copies per file</h2>
+      <div class="copy-bar" role="img" aria-label="${escapeHTML(buckets.map(describe).join("; "))}">${buckets.map((bucket) => `<span style="flex-grow:${bucket.share};--tone:${bucket.tone}" title="${escapeHTML(describe(bucket))}"></span>`).join("")}</div>
+      <ul class="copy-legend">${buckets.map((bucket) => `<li><i style="--tone:${bucket.tone}"></i><strong>${bucket.label}</strong><span>${formatCount(bucket.contents)} · ${formatBytes(bucket.bytes)}${bucket.below ? " · below minimum" : ""}</span></li>`).join("")}</ul>
+      <p class="subtle">Valid copies on distinct drives anywhere in the catalog. Retired drives and files a verification found damaged do not count.</p></section>`);
+  }
+  const roots = report.root_reports.map((root) => `<tr><td>${escapeHTML(root.role)}</td><td class="path-cell"><span class="path-text" title="${escapeHTML(rootLabel(root))}">${escapeHTML(rootLabel(root))}</span></td>
+    ${root.scanned ? `<td>${formatCount(root.total.files)}</td><td>${formatBytes(root.total.bytes)}</td><td>${formatCount(root.unhashed.files)}</td><td>${formatCount(root.damaged)}</td>` : '<td colspan="4" class="subtle">Drive not scanned yet</td>'}</tr>`);
+  html.push(`<section class="project-section"><h2>Folders</h2><div class="table-wrap"><table><thead><tr><th>Role</th><th>Folder</th><th>Files</th><th>Size</th><th>Unhashed</th><th>Damaged</th></tr></thead>
+    <tbody>${roots.join("") || '<tr class="empty-row"><td colspan="6">No folders yet. Add one with <code>coldshelf project add-root</code>.</td></tr>'}</tbody></table></div></section>`);
+  if (report.drives.length) {
+    html.push(`<section class="project-section"><h2>Integrity</h2><div class="verify-summary project-integrity">${report.drives.map((item) => `<p><button type="button" class="text-button" data-project-drive="${escapeHTML(item.drive.id)}">${escapeHTML(item.drive.name)}</button><span>${escapeHTML(integritySummary(item))}</span></p>`).join("")}</div></section>`);
+  }
+  if (under.contents) {
+    const rows = copies.under.map((item) => `<div class="diff-item"><strong>${item.copies === 1 ? "1 copy" : `${item.copies} copies`}</strong><span>${escapeHTML(rootLabel(item))}<small class="subtle">${formatBytes(item.size)}</small></span></div>`);
+    if (copies.under.length < under.contents) rows.push(`<p class="subtle">Showing the ${copies.under.length} largest of ${formatCount(under.contents)}.</p>`);
+    html.push(`<section class="project-section"><h2>Fewer than ${report.min_copies} copies</h2><div class="diff-list">${rows.join("")}</div></section>`);
+  }
+  if (report.damaged) {
+    const rows = report.problems.map((item) => {
+      const outcome = ["corrupt", "modified", "missing", "unreadable"].includes(item.outcome) ? item.outcome : "unknown";
+      return `<div class="diff-item" data-outcome="${outcome}"><strong>${outcome}</strong><span>${escapeHTML(rootLabel(item))}</span></div>`;
+    });
+    if (report.problems.length < report.damaged) rows.push(`<p class="subtle">Showing ${report.problems.length} of ${formatCount(report.damaged)}.</p>`);
+    html.push(`<section class="project-section"><h2>Damaged files</h2><div class="diff-list verify-problems">${rows.join("")}</div></section>`);
+  }
+  return html.join("");
+}
+
+async function loadProjects() {
+  const target = $("#project-list");
+  try {
+    const projects = await api("/api/projects");
+    target.innerHTML = projectListHTML(projects);
+    target.querySelectorAll("[data-project-id]").forEach((button) => button.addEventListener("click", () => openProject(button.dataset.projectId)));
+  } catch (error) {
+    target.innerHTML = `<div class="empty-card"><p>${escapeHTML(error.message)}</p></div>`;
+  }
+}
+
+async function openProject(id) {
+  const request = ++projectRequest;
+  const target = $("#project-detail");
+  $("#project-title").textContent = "Loading…";
+  $("#project-meta").textContent = "";
+  target.innerHTML = "";
+  showView("project");
+  try {
+    const report = await api(`/api/projects/${encodeURIComponent(id)}?limit=200`);
+    if (request !== projectRequest) return;
+    $("#project-title").textContent = report.name;
+    $("#project-meta").textContent = projectMeta(report);
+    target.innerHTML = projectDetailHTML(report);
+    target.querySelectorAll("[data-project-drive]").forEach((button) => button.addEventListener("click", () => openDrive(button.dataset.projectDrive)));
+  } catch (error) {
+    if (request !== projectRequest) return;
+    $("#project-title").textContent = "Project";
+    target.innerHTML = `<div class="empty-card"><p>${escapeHTML(error.message)}</p></div>`;
+  }
+}
+
 function bindEvents() {
   $$("[data-view]").forEach((button) => button.addEventListener("click", () => showView(button.dataset.view)));
   $("#scan-button").addEventListener("click", () => openScanDialog());
@@ -819,4 +966,4 @@ function bindEvents() {
 bindEvents();
 loadLibrary();
 const initialView = location.hash.slice(1);
-if (["dashboard", "search", "duplicates"].includes(initialView)) showView(initialView);
+if (["dashboard", "search", "duplicates", "projects"].includes(initialView)) showView(initialView);

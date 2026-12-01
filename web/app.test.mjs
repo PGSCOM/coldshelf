@@ -327,3 +327,77 @@ test("copiesRows flags single copies and names the biggest single points of fail
   assert.equal(withLost[1].label, "No valid copy");
   assert.equal(copiesRows({ ...report, hashed: totals(0, 0, 0), unknown: totals(0, 0, 0) }).length, 0);
 });
+
+function projectReport(overrides = {}) {
+  return {
+    id: "prj_1", name: "Thesis", description: "", tags: [], min_copies: 2, roots: [{ drive: { id: "drv_a", name: "Alpha" }, path: "work", role: "master" }],
+    root_reports: [{ drive: { id: "drv_a", name: "Alpha" }, path: "work", role: "master", scanned: true, total: { files: 3, bytes: 30 }, unhashed: { files: 1, bytes: 5 }, damaged: 0 }],
+    total: { files: 3, bytes: 30 }, unhashed: { files: 1, bytes: 5 }, damaged: 1,
+    copies: {
+      contents: 2, lowest_copies: 1,
+      under_min_copies: { contents: 1, files: 1, bytes: 20 },
+      by_copies: [{ contents: 0, files: 0, bytes: 0 }, { contents: 1, files: 1, bytes: 20 }, { contents: 1, files: 1, bytes: 5 }, { contents: 0, files: 0, bytes: 0 }],
+      under: [{ hash: "sha256:x", size: 20, copies: 1, drive: { id: "drv_a", name: "Alpha" }, path: "work/<i>big</i>.mov" }],
+    },
+    drives: [{ drive: { id: "drv_a", name: "Alpha" }, scanned: true, current: false, last_verify: { status: "complete", updated_at: "2026-11-30T10:00:00Z", completed_at: "2026-11-30T10:00:00Z", files_ok: 2, files_corrupt: 1, files_modified: 0, files_missing: 0, files_unreadable: 0, files_unhashed: 1 } }],
+    problems: [{ drive: { id: "drv_a", name: "Alpha" }, path: "work/a.txt", outcome: 'corrupt" onclick="x' }],
+    ...overrides,
+  };
+}
+
+test("projectListHTML escapes names and roots and explains the empty state", () => {
+  const harness = createHarness();
+  assert.match(harness.context.projectListHTML([]), /coldshelf project create NAME/);
+  const html = harness.context.projectListHTML([{
+    id: "prj_1", name: "<b>Thesis</b>", tags: ["phd"], started_on: "2020-01-01", ended_on: "",
+    roots: [1, 2, 3, 4].map((n) => ({ drive: { id: "d", name: "Alpha" }, path: `<p${n}>`, role: "master" })),
+  }]);
+  assert.ok(!html.includes("<b>") && !html.includes("<p1>"));
+  assert.match(html, /&lt;b&gt;Thesis&lt;\/b&gt;/);
+  assert.match(html, /1 more/);
+  assert.match(html, /since 2020-01-01/);
+});
+
+test("copyBuckets keeps non-empty buckets, shares by bytes and marks those below the minimum", () => {
+  const harness = createHarness();
+  const buckets = harness.context.copyBuckets(projectReport().copies, 2);
+  assert.deepEqual(buckets.map((bucket) => [bucket.label, Math.round(bucket.share), bucket.below, bucket.tone]), [["1 copy", 80, true, "#c2593a"], ["2 copies", 20, false, "#55645a"]]);
+});
+
+test("projectVerdict raises the alarm only for proven risks and never calls unhashed data safe", () => {
+  const harness = createHarness();
+  const risky = harness.context.projectVerdict(projectReport());
+  assert.equal(risky.alarm, true);
+  assert.equal(risky.text, "1 of 2 distinct files have fewer than 2 copies · 1 damaged file · 1 without a SHA-256 cannot be verified");
+  const unhashedOnly = harness.context.projectVerdict(projectReport({ damaged: 0, copies: { ...projectReport().copies, under_min_copies: { contents: 0, files: 0, bytes: 0 } } }));
+  assert.equal(unhashedOnly.alarm, false);
+  assert.match(unhashedOnly.text, /cannot be verified/);
+  const empty = harness.context.projectVerdict(projectReport({ roots: [] }));
+  assert.equal(empty.alarm, false);
+  assert.equal(empty.text, "This project has no folders yet.");
+  const nothing = harness.context.projectVerdict(projectReport({ copies: { ...projectReport().copies, contents: 0 } }));
+  assert.equal(nothing.alarm, true);
+  const safe = harness.context.projectVerdict(projectReport({ damaged: 0, unhashed: { files: 0, bytes: 0 }, copies: { ...projectReport().copies, under_min_copies: { contents: 0, files: 0, bytes: 0 } } }));
+  assert.equal(safe.text, "Every file has at least 2 copies on distinct drives.");
+});
+
+test("projectDetailHTML escapes paths and only tags known outcomes", () => {
+  const harness = createHarness();
+  const html = harness.context.projectDetailHTML(projectReport());
+  assert.ok(!html.includes("<i>big"));
+  assert.match(html, /work\/&lt;i&gt;big&lt;\/i&gt;\.mov/);
+  assert.ok(!html.includes('onclick="x'));
+  assert.match(html, /data-outcome="unknown"/);
+  assert.match(html, /against an older snapshot/);
+  assert.match(html, /Fewer than 2 copies/);
+});
+
+test("projectVerdict flags folders on unscanned drives or matching no file", () => {
+  const harness = createHarness();
+  const report = projectReport({ damaged: 0, unhashed: { files: 0, bytes: 0 } });
+  report.copies = { ...report.copies, under_min_copies: { contents: 0, files: 0, bytes: 0 } };
+  report.root_reports = [...report.root_reports, { drive: { id: "d", name: "D" }, path: "x", role: "copy", scanned: false, total: { files: 0, bytes: 0 }, unhashed: { files: 0, bytes: 0 }, damaged: 0 }];
+  const verdict = harness.context.projectVerdict(report);
+  assert.equal(verdict.alarm, true);
+  assert.equal(verdict.text, "1 folder not scanned or matching no file");
+});

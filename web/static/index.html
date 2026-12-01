@@ -31,6 +31,9 @@
           <button class="nav-item" data-view="duplicates">
             <span class="nav-icon" aria-hidden="true">◫</span><span>Exact duplicates</span>
           </button>
+          <button class="nav-item" data-view="projects">
+            <span class="nav-icon" aria-hidden="true">▤</span><span>Projects</span>
+          </button>
         </nav>
 
         <div class="sidebar-section">
@@ -157,6 +160,16 @@
         <section id="view-duplicates" class="view" aria-labelledby="duplicates-title">
           <div class="page-heading"><p class="eyebrow">Byte-for-byte certainty</p><h1 id="duplicates-title">Exact duplicates</h1><p>Only files with complete SHA-256 hashes appear here. Quick fingerprints are deliberately excluded.</p></div>
           <div id="duplicate-list" class="duplicate-list"></div>
+        </section>
+
+        <section id="view-projects" class="view" aria-labelledby="projects-title">
+          <div class="page-heading"><h1 id="projects-title">Projects</h1><p>A project gathers folders from several drives, so you can see how many copies of each file exist and whether they still verify.</p></div>
+          <div id="project-list" class="project-list" aria-live="polite"></div>
+        </section>
+
+        <section id="view-project" class="view" aria-labelledby="project-title">
+          <div class="project-head"><button class="back-button" data-view="projects">← Projects</button><h1 id="project-title">Project</h1><p id="project-meta" class="lede"></p></div>
+          <div id="project-detail" aria-live="polite"></div>
         </section>
       </main>
     </div>
