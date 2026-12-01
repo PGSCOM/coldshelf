@@ -239,19 +239,31 @@ func syncPath(path string) error {
 	return errors.Join(file.Sync(), file.Close())
 }
 
-// linkFile is a variable so tests can force the copy fallback.
-var linkFile = os.Link
+// renameNoReplace and linkFile are variables so tests can force the fallbacks.
+var (
+	renameNoReplace = renameNoReplaceOS
+	linkFile        = os.Link
+)
 
-// publishNoReplace gives temp the name final only if final does not exist.
-// A hard link fails atomically when final exists (POSIX, and NTFS on Windows).
+// publishNoReplace gives temp the name final only if final does not exist,
+// trying in order:
+//  1. an atomic rename that refuses to replace (Linux renameat2
+//     RENAME_NOREPLACE, macOS renamex_np RENAME_EXCL, Windows MoveFileEx
+//     without MOVEFILE_REPLACE_EXISTING); temp is gone afterwards;
+//  2. a hard link, which also fails atomically when final exists;
+//  3. a copy into final created with O_EXCL. It never replaces either, but it
+//     is not atomic: a crash or kill during the copy can leave a partial file
+//     at final. Only reached where neither 1 nor 2 works (for example FAT/exFAT
+//     on BSDs, or a filesystem that rejects renameat2 flags and links).
 func publishNoReplace(temp, final string) error {
-	err := linkFile(temp, final)
+	err := renameNoReplace(temp, final)
+	if err != nil && !errors.Is(err, fs.ErrExist) {
+		err = linkFile(temp, final)
+	}
 	if errors.Is(err, fs.ErrExist) {
-		return fmt.Errorf("backup %s already exists; choose a new file", final)
+		return fmt.Errorf("%s already exists; choose a new file", final)
 	}
 	if err != nil {
-		// No hard links here (FAT/exFAT, some network shares). Copy into a file
-		// created with O_EXCL instead: it never replaces, unlike a rename on Windows.
 		if err := copyNoReplace(temp, final); err != nil {
 			return err
 		}
@@ -268,21 +280,21 @@ func publishNoReplace(temp, final string) error {
 func copyNoReplace(temp, final string) error {
 	source, err := os.Open(temp)
 	if err != nil {
-		return fmt.Errorf("publish catalog backup: %w", err)
+		return fmt.Errorf("publish %s: %w", final, err)
 	}
 	defer source.Close()
 	target, err := os.OpenFile(final, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if errors.Is(err, fs.ErrExist) {
-		return fmt.Errorf("backup %s already exists; choose a new file", final)
+		return fmt.Errorf("%s already exists; choose a new file", final)
 	}
 	if err != nil {
-		return fmt.Errorf("publish catalog backup: %w", err)
+		return fmt.Errorf("publish %s: %w", final, err)
 	}
 	_, err = io.Copy(target, source)
 	if err = errors.Join(err, target.Sync(), target.Close()); err != nil {
 		// O_EXCL succeeded, so this partial file is ours.
 		_ = os.Remove(final)
-		return fmt.Errorf("publish catalog backup: %w", err)
+		return fmt.Errorf("publish %s: %w", final, err)
 	}
 	return nil
 }

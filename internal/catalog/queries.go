@@ -1,6 +1,8 @@
 package catalog
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/csv"
@@ -330,38 +332,103 @@ func (c *Catalog) Duplicates(ctx context.Context, driveID string, limit int) ([]
 	return out, rows.Err()
 }
 
+// exportNow is a variable so the golden test can pin exported_at.
+var exportNow = time.Now
+
+type exportDrive struct {
+	Drive
+	Snapshots []Snapshot `json:"snapshots"`
+	Entries   []Entry    `json:"latest_entries"`
+}
+
+// ExportJSON writes every drive with its snapshots and latest entries. Entries
+// are streamed one row at a time, so memory stays flat with catalog size. The
+// bytes equal json.Encoder.SetIndent("", "  ") over the whole document; the
+// golden test in export_json_test.go holds it to that.
 func (c *Catalog) ExportJSON(ctx context.Context, w io.Writer) error {
 	drives, err := c.ListDrives(ctx)
 	if err != nil {
 		return err
 	}
-	type exportDrive struct {
-		Drive
-		Snapshots []Snapshot `json:"snapshots"`
-		Entries   []Entry    `json:"latest_entries"`
+	exportedAt, err := json.Marshal(exportNow().UTC())
+	if err != nil {
+		return err
 	}
-	export := struct {
-		Version    int           `json:"version"`
-		ExportedAt time.Time     `json:"exported_at"`
-		Drives     []exportDrive `json:"drives"`
-	}{Version: exportFormatVersion, ExportedAt: time.Now().UTC(), Drives: []exportDrive{}}
-	for _, drive := range drives {
-		item := exportDrive{Drive: drive, Entries: []Entry{}}
-		item.Snapshots, err = c.ListSnapshots(ctx, drive.ID)
+	out := bufio.NewWriter(w)
+	fmt.Fprintf(out, "{\n  \"version\": %d,\n  \"exported_at\": %s,\n  \"drives\": ", exportFormatVersion, exportedAt)
+	for i, drive := range drives {
+		if i == 0 {
+			out.WriteString("[\n    ")
+		} else {
+			out.WriteString(",\n    ")
+		}
+		if err := c.exportDriveJSON(ctx, out, drive); err != nil {
+			return err
+		}
+	}
+	if len(drives) == 0 {
+		out.WriteString("[]")
+	} else {
+		out.WriteString("\n  ]")
+	}
+	out.WriteString("\n}\n")
+	return out.Flush()
+}
+
+func (c *Catalog) exportDriveJSON(ctx context.Context, out *bufio.Writer, drive Drive) error {
+	snapshots, err := c.ListSnapshots(ctx, drive.ID)
+	if err != nil {
+		return err
+	}
+	// Encode the drive with no entries, then stream the entries in place of
+	// the trailing "[]".
+	head, err := json.MarshalIndent(exportDrive{Drive: drive, Snapshots: snapshots, Entries: []Entry{}}, "    ", "  ")
+	if err != nil {
+		return err
+	}
+	const emptyTail = "[]\n    }"
+	if !bytes.HasSuffix(head, []byte(emptyTail)) {
+		return errors.New("export drive: unexpected JSON layout")
+	}
+	out.Write(head[:len(head)-len(emptyTail)])
+	written := 0
+	if drive.LatestSnapshotID != nil {
+		rows, err := c.db.QueryContext(ctx, `SELECT id, snapshot_id, path, parent_path, name, extension,
+			kind, size, modified_at, hash, hidden FROM entries WHERE snapshot_id=? ORDER BY path`, *drive.LatestSnapshotID)
 		if err != nil {
 			return err
 		}
-		if drive.LatestSnapshotID != nil {
-			item.Entries, err = c.allEntries(ctx, *drive.LatestSnapshotID)
+		defer rows.Close()
+		for rows.Next() {
+			entry, err := scanEntry(rows)
 			if err != nil {
 				return err
 			}
+			encoded, err := json.MarshalIndent(entry, "        ", "  ")
+			if err != nil {
+				return err
+			}
+			if written == 0 {
+				out.WriteString("[\n        ")
+			} else {
+				out.WriteString(",\n        ")
+			}
+			if _, err := out.Write(encoded); err != nil {
+				return err
+			}
+			written++
 		}
-		export.Drives = append(export.Drives, item)
+		if err := rows.Err(); err != nil {
+			return err
+		}
 	}
-	encoder := json.NewEncoder(w)
-	encoder.SetIndent("", "  ")
-	return encoder.Encode(export)
+	if written == 0 {
+		out.WriteString("[]")
+	} else {
+		out.WriteString("\n      ]")
+	}
+	out.WriteString("\n    }")
+	return nil
 }
 
 func (c *Catalog) ExportCSV(ctx context.Context, w io.Writer) error {
@@ -392,24 +459,6 @@ func (c *Catalog) ExportCSV(ctx context.Context, w io.Writer) error {
 		return err
 	}
 	return rows.Err()
-}
-
-func (c *Catalog) allEntries(ctx context.Context, snapshotID int64) ([]Entry, error) {
-	rows, err := c.db.QueryContext(ctx, `SELECT id, snapshot_id, path, parent_path, name, extension,
-		kind, size, modified_at, hash, hidden FROM entries WHERE snapshot_id=? ORDER BY path`, snapshotID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := make([]Entry, 0)
-	for rows.Next() {
-		e, err := scanEntry(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, e)
-	}
-	return out, rows.Err()
 }
 
 func normalizeCatalogPath(path string) string {

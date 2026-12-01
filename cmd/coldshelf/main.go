@@ -78,6 +78,8 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return labelCommand(args[1:], stdout, stderr)
 	case "export":
 		return exportCommand(args[1:], stdout, stderr)
+	case "manifest":
+		return manifestCommand(args[1:], stdout, stderr)
 	case "backup":
 		return backupCommand(args[1:], stdout, stderr)
 	case "import-efu":
@@ -132,6 +134,7 @@ Usage:
   coldshelf errors DRIVE [--snapshot N] [--limit N] [--json]
   coldshelf label DRIVE [--out label.svg]
   coldshelf export [--format json|csv] [--out FILE]
+  coldshelf manifest DRIVE [--snapshot ID] [--out FILE] [--allow-unhashed]
   coldshelf backup --out FILE [--json]
   coldshelf import-efu FILE --name NAME [--strip-prefix PATH]
   coldshelf import-catalog FILE [--dry-run] [--rename-conflicts] [--trust-full-hashes]
@@ -639,24 +642,38 @@ func exportCommand(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 	defer c.Close()
-	var output io.Writer = stdout
-	var file *os.File
-	if *outPath != "-" {
-		file, err = os.Create(*outPath)
-		if err != nil {
-			return err
-		}
-		defer file.Close()
-		output = file
-	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	var export func(context.Context, io.Writer) error
 	switch strings.ToLower(*format) {
 	case "json":
-		return c.ExportJSON(context.Background(), output)
+		export = c.ExportJSON
 	case "csv":
-		return c.ExportCSV(context.Background(), output)
+		export = c.ExportCSV
 	default:
 		return errors.New("--format must be json or csv")
 	}
+	if *outPath == "-" {
+		return export(ctx, stdout)
+	}
+	return writeFileReplacing(*outPath, func(w io.Writer) error { return export(ctx, w) })
+}
+
+// writeFileReplacing streams into a temporary file next to path and renames it
+// over path only after a complete, synced write, so a failed or interrupted
+// export never leaves a truncated file. Like before streaming, an existing
+// export at path is replaced.
+func writeFileReplacing(path string, write func(io.Writer) error) error {
+	temp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".partial-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(temp.Name())
+	err = write(temp)
+	if err = errors.Join(err, temp.Sync(), temp.Close()); err != nil {
+		return err
+	}
+	return os.Rename(temp.Name(), path)
 }
 
 type backupOptions struct {
