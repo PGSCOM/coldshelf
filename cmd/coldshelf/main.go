@@ -128,8 +128,8 @@ func printUsage(w io.Writer) {
 
 Usage:
   coldshelf serve [--db PATH] [--listen 127.0.0.1:4877] [--open]
-  coldshelf scan PATH [--name NAME] [--drive ID] [--hash none|quick|full] [--force-identity]
-  coldshelf verify DRIVE --path MOUNT [--resume] [--allow-unhashed] [--force-identity] [--json]
+  coldshelf scan PATH [--name NAME] [--drive ID] [--hash none|quick|full] [--max-rate RATE] [--force-identity]
+  coldshelf verify DRIVE --path MOUNT [--resume] [--max-rate RATE] [--allow-unhashed] [--force-identity] [--json]
   coldshelf search QUERY [--drive ID] [--json]
   coldshelf drives [--json]
   coldshelf diff DRIVE --from SNAPSHOT --to SNAPSHOT [--json]
@@ -215,6 +215,7 @@ func scanCommand(args []string, stdout, stderr io.Writer) error {
 	forceIdentity := flags.Bool("force-identity", false, "scan even if the mount's physical identity belongs to another drive")
 	var excludes stringListFlag
 	flags.Var(&excludes, "exclude", "glob to exclude; repeatable")
+	maxRate := rateFlag(flags, "limit hashing reads to this many bytes per second, such as 50M or 1G")
 	if err := flags.Parse(interspersed(args, "json", "force-identity")); err != nil {
 		return err
 	}
@@ -277,7 +278,7 @@ func scanCommand(args []string, stdout, stderr io.Writer) error {
 		}
 	}()
 	started := time.Now()
-	result, err := scanner.Scan(ctx, root, scanner.Options{HashMode: mode, Exclude: excludes}, writer.Add,
+	result, err := scanner.Scan(ctx, root, scanner.Options{HashMode: mode, Exclude: excludes, MaxRate: *maxRate}, writer.Add,
 		func(progress scanner.Progress) {
 			if !*jsonOutput {
 				fmt.Fprintf(stderr, "\rIndexed %d files · %s", progress.Files, humanBytes(progress.Bytes))
@@ -327,11 +328,12 @@ func verifyCommand(args []string, stdout, stderr io.Writer) error {
 	allowUnhashed := flags.Bool("allow-unhashed", false, "exit 0 even if some files have no full hash and could not be verified")
 	forceIdentity := flags.Bool("force-identity", false, "verify even if the mount's physical identity says it is another drive")
 	jsonOutput := flags.Bool("json", false, "print machine-readable JSON")
+	maxRate := rateFlag(flags, "limit reads to this many bytes per second, such as 50M or 1G")
 	if err := flags.Parse(interspersed(args, "resume", "allow-unhashed", "force-identity", "json")); err != nil {
 		return err
 	}
 	if flags.NArg() != 1 || strings.TrimSpace(*mount) == "" {
-		return errors.New("usage: coldshelf verify DRIVE --path MOUNT [--resume] [--allow-unhashed] [--force-identity] [--json]")
+		return errors.New("usage: coldshelf verify DRIVE --path MOUNT [--resume] [--max-rate RATE] [--allow-unhashed] [--force-identity] [--json]")
 	}
 	c, err := catalog.Open(*dbPath)
 	if err != nil {
@@ -347,15 +349,16 @@ func verifyCommand(args []string, stdout, stderr io.Writer) error {
 	started := time.Now()
 	var reported time.Time
 	var last verify.Progress
-	run, runErr := verify.Run(ctx, c, drive.ID, verify.Options{Mount: *mount, Resume: *resume, ForceIdentity: *forceIdentity, Identify: identifyWarning(stderr), OnFile: func(progress verify.Progress) {
-		last = progress
-		if !*jsonOutput && time.Since(reported) >= 250*time.Millisecond {
-			reported = time.Now()
-			fmt.Fprintf(stderr, "\rChecked %d files · read %s", progress.Files, humanBytes(progress.Bytes))
-		}
-	}})
+	run, runErr := verify.Run(ctx, c, drive.ID, verify.Options{Mount: *mount, Resume: *resume, MaxRate: *maxRate,
+		ForceIdentity: *forceIdentity, Identify: identifyWarning(stderr), OnProgress: func(progress verify.Progress) {
+			last = progress
+			if !*jsonOutput && time.Since(reported) >= 250*time.Millisecond {
+				reported = time.Now()
+				fmt.Fprint(stderr, "\r"+verifyProgressLine(progress))
+			}
+		}})
 	if !*jsonOutput && last.Files > 0 {
-		fmt.Fprintf(stderr, "\rChecked %d files · read %s\n", last.Files, humanBytes(last.Bytes))
+		fmt.Fprintln(stderr, "\r"+verifyProgressLine(last))
 	}
 	if run.ID == 0 {
 		return runErr // refused: no run was created or changed

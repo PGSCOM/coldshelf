@@ -3,6 +3,7 @@ package verify_test
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -88,6 +89,30 @@ func (f *fixture) scan(t *testing.T, mode scanner.HashMode) {
 }
 
 func (f *fixture) path(name string) string { return filepath.Join(f.root, filepath.FromSlash(name)) }
+
+// abandonLatestRun moves the latest run's heartbeat past the stale limit, as
+// if its process had died or hung that long ago.
+func (f *fixture) abandonLatestRun(t *testing.T) catalog.VerifyRun {
+	t.Helper()
+	run, err := f.c.ResumableVerifyRun(context.Background(), f.drive.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.shiftHeartbeat(t, run.ID, -(catalog.VerifyStaleAfter + time.Second))
+	return run
+}
+
+func (f *fixture) shiftHeartbeat(t *testing.T, id int64, by time.Duration) {
+	t.Helper()
+	raw, err := sql.Open("sqlite", f.dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	if _, err := raw.Exec(`UPDATE verify_runs SET updated_at=updated_at+? WHERE id=?`, int64(by/time.Second), id); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func (f *fixture) verify(t *testing.T, options verify.Options) (catalog.VerifyRun, error) {
 	t.Helper()
@@ -346,7 +371,7 @@ func TestRootLostMidRunIsInterruptedWithoutMissingResults(t *testing.T) {
 	f := newFixture(t)
 	// After the third file, delete the fourth and unplug the drive. The fourth
 	// file then looks missing, but only because the root is gone.
-	run, err := f.verify(t, verify.Options{BatchFiles: 2, BatchEvery: time.Hour, OnFile: func(p verify.Progress) {
+	run, err := f.verify(t, verify.Options{BatchFiles: 2, BatchEvery: time.Hour, OnProgress: func(p verify.Progress) {
 		if p.Files == 3 {
 			if err := os.Remove(f.path(f.files[3])); err != nil {
 				t.Error(err)
@@ -387,7 +412,7 @@ func TestResumeNeverContinuesAnOlderRun(t *testing.T) {
 	f := newFixture(t)
 	// Run 1 stops after five files; run 2 then completes.
 	cancelled, cancel := context.WithCancel(ctx)
-	first, err := verify.Run(cancelled, f.c, f.drive.ID, verify.Options{Mount: f.root, OnFile: func(p verify.Progress) {
+	first, err := verify.Run(cancelled, f.c, f.drive.ID, verify.Options{Mount: f.root, OnProgress: func(p verify.Progress) {
 		if p.Files == 5 {
 			cancel()
 		}
@@ -437,8 +462,11 @@ func TestRunReplacedByAnotherProcessStopsWithoutTouchingIt(t *testing.T) {
 	ctx := context.Background()
 	f := newFixture(t)
 	var newer catalog.VerifyRun
-	run, err := f.verify(t, verify.Options{BatchFiles: 2, BatchEvery: time.Hour, OnFile: func(p verify.Progress) {
+	run, err := f.verify(t, verify.Options{BatchFiles: 2, BatchEvery: time.Hour, OnProgress: func(p verify.Progress) {
 		if p.Files == 3 {
+			// This process looks hung for longer than the stale limit, so
+			// another one is allowed to start a new run.
+			f.abandonLatestRun(t)
 			var err error
 			if newer, err = f.c.StartVerifyRun(ctx, f.drive.ID, *f.drive.LatestSnapshotID, f.root); err != nil {
 				t.Error(err)
@@ -494,7 +522,7 @@ func TestInterruptedRunResumesToTheSameTotalsAsACleanRun(t *testing.T) {
 		ctx, cancel := context.WithCancel(ctx)
 		defer cancel()
 		return verify.Run(ctx, f.c, f.drive.ID, verify.Options{Mount: f.root, Resume: resume, BatchFiles: 2, BatchEvery: time.Hour,
-			OnFile: func(p verify.Progress) {
+			OnProgress: func(p verify.Progress) {
 				if p.Files == stopAfter {
 					cancel()
 				}
@@ -534,7 +562,7 @@ func TestBlockedBatchCommitLeavesARunThatResumes(t *testing.T) {
 	ctx := context.Background()
 	f := newFixture(t)
 	var holder *catalog.SnapshotWriter
-	_, err := f.verify(t, verify.Options{BatchFiles: 2, BatchEvery: time.Hour, OnFile: func(p verify.Progress) {
+	_, err := f.verify(t, verify.Options{BatchFiles: 2, BatchEvery: time.Hour, OnProgress: func(p verify.Progress) {
 		if p.Files != 3 {
 			return
 		}
@@ -563,8 +591,111 @@ func TestBlockedBatchCommitLeavesARunThatResumes(t *testing.T) {
 	if err := holder.Fail(errors.New("test scan released")); err != nil {
 		t.Fatal(err)
 	}
+	// The stopped process could not mark the run interrupted, so its recent
+	// heartbeat still holds the drive until it goes stale.
+	if _, err := f.verify(t, verify.Options{Resume: true}); !errors.Is(err, catalog.ErrVerifyBusy) {
+		t.Fatalf("resume over a recent heartbeat: %v", err)
+	}
+	f.abandonLatestRun(t)
 	resumed, err := f.verify(t, verify.Options{Resume: true})
 	if err != nil || resumed.ID != runs[0].ID || resumed.Status != "complete" || resumed.FilesOK != int64(len(f.files)) {
 		t.Fatalf("resume after the lock was released: %v, %#v", err, resumed)
+	}
+}
+
+func TestSecondProcessCannotVerifyTheSameDrive(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newFixture(t)
+	other, err := catalog.Open(f.dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	var startErr, resumeErr error
+	run, err := f.verify(t, verify.Options{BatchFiles: 2, BatchEvery: time.Hour, OnProgress: func(p verify.Progress) {
+		if p.Files == 3 {
+			_, startErr = verify.Run(ctx, other, f.drive.ID, verify.Options{Mount: f.root})
+			_, resumeErr = verify.Run(ctx, other, f.drive.ID, verify.Options{Mount: f.root, Resume: true})
+		}
+	}})
+	if err != nil || run.Status != "complete" || run.FilesOK != int64(len(f.files)) {
+		t.Fatalf("first process: %v, %#v", err, run)
+	}
+	if !errors.Is(startErr, catalog.ErrVerifyBusy) || !errors.Is(resumeErr, catalog.ErrVerifyBusy) {
+		t.Fatalf("second process: start %v, resume %v", startErr, resumeErr)
+	}
+	if runs, err := f.c.ListVerifyRuns(ctx, f.drive.ID, 10); err != nil || len(runs) != 1 {
+		t.Fatalf("the refused process created or changed runs: %#v, %v", runs, err)
+	}
+}
+
+func TestHeartbeatStopsAProcessWhoseRunWasTakenOver(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newFixture(t)
+	other, err := catalog.Open(f.dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	// No batch save before the end, so only the heartbeat, written on the
+	// first read of the next file, can notice the takeover that early.
+	var seen int64
+	run, err := f.verify(t, verify.Options{BatchFiles: 1000, BatchEvery: time.Hour, HeartbeatEvery: time.Nanosecond, OnProgress: func(p verify.Progress) {
+		seen = p.Files
+		if p.Files == 3 {
+			abandoned := f.abandonLatestRun(t)
+			if err := other.ResumeVerifyRun(ctx, abandoned.ID, "/elsewhere"); err != nil {
+				t.Error(err)
+			}
+			// In real time the takeover is at least VerifyStaleAfter after
+			// the owner's last write; here it may share its second.
+			f.shiftHeartbeat(t, abandoned.ID, time.Second)
+		}
+	}})
+	if err == nil || !strings.Contains(err.Error(), "finished or replaced by another verify process") || seen != 3 {
+		t.Fatalf("taken-over process must stop on its next read, after 3 files; read %d: %v", seen, err)
+	}
+	stored, err := f.c.GetVerifyRun(ctx, run.ID)
+	if err != nil || stored.Status != "running" || stored.MountPath != "/elsewhere" || stored.FilesOK != 0 || stored.Problems() != 0 {
+		t.Fatalf("the former owner wrote over the new one: %#v, %v", stored, err)
+	}
+	if results := f.results(t, run.ID); len(results) != 0 {
+		t.Fatalf("the lost heartbeat was recorded as a file problem: %#v", results)
+	}
+}
+
+func TestProgressReportsTotalsAndResumedCounts(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newFixture(t)
+	var wantBytes int64
+	for _, name := range f.files {
+		wantBytes += int64(len("content of " + name))
+	}
+	cancelled, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var last verify.Progress
+	_, err := verify.Run(cancelled, f.c, f.drive.ID, verify.Options{Mount: f.root, BatchFiles: 1, OnProgress: func(p verify.Progress) {
+		last = p
+		if p.Files == 3 {
+			cancel()
+		}
+	}})
+	if !errors.Is(err, context.Canceled) || last.TotalFiles != int64(len(f.files)) || last.TotalBytes != wantBytes || last.PriorFiles != 0 {
+		t.Fatalf("first invocation: %v, %#v", err, last)
+	}
+	firstBytes := last.Bytes
+	var first verify.Progress
+	run, err := f.verify(t, verify.Options{Resume: true, OnProgress: func(p verify.Progress) {
+		if first.Files == 0 {
+			first = p
+		}
+		last = p
+	}})
+	if err != nil || first.PriorFiles != 3 || first.PriorBytes != firstBytes || first.Files != 1 ||
+		last.PriorFiles+last.Files != last.TotalFiles || last.PriorBytes+last.Bytes != run.BytesRead || run.BytesRead != wantBytes {
+		t.Fatalf("resumed invocation: %v, first %#v, last %#v, run %#v", err, first, last, run)
 	}
 }

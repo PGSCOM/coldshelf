@@ -17,6 +17,7 @@ import (
 	"github.com/CAOShurong/coldshelf/internal/catalog"
 	"github.com/CAOShurong/coldshelf/internal/device"
 	"github.com/CAOShurong/coldshelf/internal/scanner"
+	"github.com/CAOShurong/coldshelf/internal/throttle"
 )
 
 var (
@@ -46,11 +47,17 @@ func isOSArtefact(name string) bool {
 // placeholders) as ModeIrregular, and those must still be verified.
 const blockingTypes = os.ModeNamedPipe | os.ModeSocket | os.ModeDevice | os.ModeCharDevice
 
-// Progress reports the files and bytes processed by this invocation.
+// Progress reports the files and bytes processed by this invocation, the
+// run's committed counts when it started (non-zero after a resume), and the
+// reference totals: every file, and the bytes of files with a full hash.
 type Progress struct {
-	Path  string
-	Files int64
-	Bytes int64
+	Path       string `json:"path"`
+	Files      int64  `json:"files"`
+	Bytes      int64  `json:"bytes"`
+	PriorFiles int64  `json:"prior_files"`
+	PriorBytes int64  `json:"prior_bytes"`
+	TotalFiles int64  `json:"total_files"`
+	TotalBytes int64  `json:"total_bytes"`
 }
 
 type Options struct {
@@ -60,29 +67,65 @@ type Options struct {
 	// comes first; zero means 256 files and 2 seconds.
 	BatchFiles int
 	BatchEvery time.Duration
-	// OnFile, when set, is called after every processed file.
-	OnFile func(Progress)
 	// ForceIdentity verifies even if the mount's physical identity says it is
 	// another drive. The top-level entries check still applies, and the
 	// mount's identities are not recorded.
 	ForceIdentity bool
 	// Identify reads the mount's physical identity; nil means device.Identify.
 	Identify func(mount string) ([]device.Identity, error)
+	// MaxRate limits reads to this many bytes per second; zero is unlimited.
+	MaxRate int64
+	// HeartbeatEvery is how often the run's heartbeat is written while one
+	// long file is read; zero means 30 seconds. It must stay well under
+	// catalog.VerifyStaleAfter.
+	HeartbeatEvery time.Duration
+	// OnProgress, when set, is called after every processed file and about
+	// once a second while a large file is read.
+	OnProgress func(Progress)
 }
 
 type verifier struct {
-	catalog  *catalog.Catalog
-	options  Options
-	mount    string
-	rootInfo os.FileInfo
-	root     *os.Root
-	run      catalog.VerifyRun // last committed state
-	pending  catalog.VerifyCounts
-	results  []catalog.VerifyResult
-	files    int
-	lastPath string
-	saved    time.Time
-	progress Progress
+	catalog   *catalog.Catalog
+	options   Options
+	mount     string
+	rootInfo  os.FileInfo
+	root      *os.Root
+	run       catalog.VerifyRun // last committed state
+	written   time.Time         // updated_at as this process last wrote it
+	pending   catalog.VerifyCounts
+	results   []catalog.VerifyResult
+	files     int
+	lastPath  string
+	saved     time.Time
+	progress  Progress
+	limiter   *throttle.Limiter
+	reading   int64 // bytes read so far of the file being hashed
+	reported  time.Time
+	heartbeat time.Time
+	// driveID and identities are recorded after a complete, unforced run.
+	driveID    string
+	identities []device.Identity
+}
+
+// Session is a verification that passed every check before reading and holds
+// a running run. Call Run exactly once.
+type Session struct{ v *verifier }
+
+// Run returns the run as committed when the session started.
+func (s *Session) Run() catalog.VerifyRun { return s.v.run }
+
+// Verify reads the drive; see the package-level Run. A completed run that
+// was not forced records the mount's physical identities, whoever started
+// it (CLI or server).
+func (s *Session) Verify(ctx context.Context) (catalog.VerifyRun, error) {
+	defer s.v.root.Close()
+	run, err := s.v.loop(ctx)
+	if err == nil && !s.v.options.ForceIdentity {
+		// ponytail: best effort; a busy catalog skips it and the next
+		// successful scan or verify records the identities.
+		_ = s.v.catalog.RecordIdentities(context.Background(), s.v.driveID, s.v.identities)
+	}
+	return run, err
 }
 
 // Run verifies a drive. Without Resume it starts a new run against the drive's
@@ -92,6 +135,19 @@ type verifier struct {
 // returns nil only when the run completed; a completed run can still contain
 // problems (see VerifyCounts.Problems).
 func Run(ctx context.Context, c *catalog.Catalog, driveID string, options Options) (catalog.VerifyRun, error) {
+	session, err := Start(ctx, c, driveID, options)
+	if err != nil {
+		return catalog.VerifyRun{}, err
+	}
+	return session.Verify(ctx)
+}
+
+// Start runs every check that must pass before anything is read (mount,
+// reference hashes, drive match, no other live verify of the drive) and
+// creates or resumes the run. Errors wrap ErrRefused, or catalog.ErrVerifyBusy
+// when another process is verifying the drive; then no run was created or
+// changed.
+func Start(ctx context.Context, c *catalog.Catalog, driveID string, options Options) (*Session, error) {
 	if options.BatchFiles <= 0 {
 		options.BatchFiles = 256
 	}
@@ -100,18 +156,18 @@ func Run(ctx context.Context, c *catalog.Catalog, driveID string, options Option
 	}
 	drive, err := c.GetDrive(ctx, driveID)
 	if err != nil {
-		return catalog.VerifyRun{}, err
+		return nil, err
 	}
 	mount, err := filepath.Abs(options.Mount)
 	if err != nil {
-		return catalog.VerifyRun{}, fmt.Errorf("%w: resolve mount: %w", ErrRefused, err)
+		return nil, fmt.Errorf("%w: resolve mount: %w", ErrRefused, err)
 	}
 	rootInfo, err := os.Stat(mount)
 	if err != nil {
-		return catalog.VerifyRun{}, fmt.Errorf("%w: open mount: %w", ErrRefused, err)
+		return nil, fmt.Errorf("%w: open mount: %w", ErrRefused, err)
 	}
 	if !rootInfo.IsDir() {
-		return catalog.VerifyRun{}, fmt.Errorf("%w: %s is not a directory or mounted volume", ErrRefused, mount)
+		return nil, fmt.Errorf("%w: %s is not a directory or mounted volume", ErrRefused, mount)
 	}
 	// Windows loads file IDs lazily; load the root's now so a directory later
 	// mounted at the same path cannot match it.
@@ -120,25 +176,30 @@ func Run(ctx context.Context, c *catalog.Catalog, driveID string, options Option
 	// on the drive can never make verify read outside it.
 	root, err := os.OpenRoot(mount)
 	if err != nil {
-		return catalog.VerifyRun{}, fmt.Errorf("%w: open mount: %w", ErrRefused, err)
+		return nil, fmt.Errorf("%w: open mount: %w", ErrRefused, err)
 	}
-	defer root.Close()
+	started := false
+	defer func() {
+		if !started {
+			root.Close()
+		}
+	}()
 
 	var run catalog.VerifyRun
 	if options.Resume {
 		if run, err = c.ResumableVerifyRun(ctx, drive.ID); err != nil {
-			return catalog.VerifyRun{}, fmt.Errorf("%w: %w", ErrRefused, err)
+			return nil, fmt.Errorf("%w: %w", ErrRefused, err)
 		}
 	} else {
 		if drive.LatestSnapshotID == nil {
-			return catalog.VerifyRun{}, fmt.Errorf("%w: drive %s has no complete snapshot; scan it with --hash full first", ErrRefused, drive.Name)
+			return nil, fmt.Errorf("%w: drive %s has no complete snapshot; scan it with --hash full first", ErrRefused, drive.Name)
 		}
 		run.SnapshotID = *drive.LatestSnapshotID
 	}
 	if hashed, err := c.HasFullHashes(ctx, run.SnapshotID); err != nil {
-		return catalog.VerifyRun{}, err
+		return nil, err
 	} else if !hashed {
-		return catalog.VerifyRun{}, fmt.Errorf("%w: snapshot %d of drive %s has no full SHA-256 hashes, so nothing can be verified; rescan it with --hash full, or import it with --trust-full-hashes",
+		return nil, fmt.Errorf("%w: snapshot %d of drive %s has no full SHA-256 hashes, so nothing can be verified; rescan it with --hash full, or import it with --trust-full-hashes",
 			ErrRefused, run.SnapshotID, drive.Name)
 	}
 	// Physical identity can only refuse or add confidence: the content check
@@ -150,31 +211,35 @@ func Run(ctx context.Context, c *catalog.Catalog, driveID string, options Option
 	identities, _ := identify(mount) // best effort: unreadable means unknown
 	check, err := c.CheckIdentity(ctx, drive.ID, identities)
 	if err != nil {
-		return catalog.VerifyRun{}, err
+		return nil, err
 	}
 	if err := check.Err(drive.Name, mount); err != nil && !options.ForceIdentity {
-		return catalog.VerifyRun{}, fmt.Errorf("%w: %w", ErrRefused, err)
+		return nil, fmt.Errorf("%w: %w", ErrRefused, err)
 	}
 	if err := looksLikeDrive(ctx, c, root, run.SnapshotID, drive.Name, mount); err != nil {
-		return catalog.VerifyRun{}, err
+		return nil, err
 	}
 	if options.Resume {
 		if err := c.ResumeVerifyRun(ctx, run.ID, mount); err != nil {
-			return catalog.VerifyRun{}, fmt.Errorf("%w: %w", ErrRefused, err)
+			return nil, fmt.Errorf("%w: %w", ErrRefused, err)
 		}
-		run.Status, run.MountPath, run.Failure = "running", mount, ""
+		if run, err = c.GetVerifyRun(ctx, run.ID); err != nil {
+			return nil, err
+		}
 	} else if run, err = c.StartVerifyRun(ctx, drive.ID, run.SnapshotID, mount); err != nil {
-		return catalog.VerifyRun{}, err
+		return nil, err
 	}
+	if options.HeartbeatEvery <= 0 {
+		options.HeartbeatEvery = 30 * time.Second
+	}
+	now := time.Now()
 	v := &verifier{catalog: c, options: options, mount: mount, rootInfo: rootInfo, root: root,
-		run: run, lastPath: run.LastPath, saved: time.Now()}
-	run, err = v.loop(ctx)
-	if err == nil && !options.ForceIdentity {
-		// ponytail: best effort; a busy catalog skips it and the next
-		// successful scan or verify records the identities.
-		_ = c.RecordIdentities(context.Background(), drive.ID, identities)
-	}
-	return run, err
+		run: run, written: run.UpdatedAt, lastPath: run.LastPath, saved: now, heartbeat: now,
+		limiter: throttle.New(options.MaxRate), driveID: drive.ID, identities: identities}
+	v.progress.PriorFiles = run.FilesOK + run.Problems() + run.FilesUnhashed
+	v.progress.PriorBytes = run.BytesRead
+	started = true
+	return &Session{v}, nil
 }
 
 // CheckContent runs the top-level-entries check of verify against the
@@ -236,6 +301,8 @@ func looksLikeDrive(ctx context.Context, c *catalog.Catalog, root *os.Root, snap
 
 func (v *verifier) loop(ctx context.Context) (catalog.VerifyRun, error) {
 	after := v.run.LastPath
+	// Totals only feed progress reports; a failed count leaves them at zero.
+	v.progress.TotalFiles, v.progress.TotalBytes, _ = v.catalog.VerifyTotals(context.Background(), v.run.SnapshotID)
 	for {
 		// The catalog read uses its own context: a cancellation is handled
 		// per file so that finished files are still committed.
@@ -251,6 +318,9 @@ func (v *verifier) loop(ctx context.Context) (catalog.VerifyRun, error) {
 				return v.finish("interrupted", ctx.Err())
 			}
 			result, counts, err := v.check(ctx, entry)
+			if errors.Is(err, catalog.ErrVerifyRunNotRunning) {
+				return v.run, v.saveError(err) // a heartbeat found another owner
+			}
 			if err != nil {
 				if ctx.Err() != nil {
 					return v.finish("interrupted", ctx.Err())
@@ -264,8 +334,8 @@ func (v *verifier) loop(ctx context.Context) (catalog.VerifyRun, error) {
 			v.files++
 			v.lastPath = entry.Path
 			v.progress.Path, v.progress.Files, v.progress.Bytes = entry.Path, v.progress.Files+1, v.progress.Bytes+counts.BytesRead
-			if v.options.OnFile != nil {
-				v.options.OnFile(v.progress)
+			if v.options.OnProgress != nil {
+				v.options.OnProgress(v.progress)
 			}
 			if v.files >= v.options.BatchFiles || time.Since(v.saved) >= v.options.BatchEvery {
 				if err := v.save("running", ""); err != nil {
@@ -338,11 +408,15 @@ func (v *verifier) check(ctx context.Context, entry catalog.Entry) (*catalog.Ver
 	if err != nil {
 		return problem("unreadable", err.Error())
 	}
-	hash, read, err := scanner.FullHash(ctx, file)
+	hash, read, err := scanner.FullHash(ctx, &fileReader{ctx: ctx, v: v, r: throttle.Reader(ctx, file, v.limiter)})
 	file.Close()
+	v.reading = 0
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, counts, ctx.Err()
+		}
+		if errors.Is(err, catalog.ErrVerifyRunNotRunning) {
+			return nil, counts, err
 		}
 		counts.BytesRead = read
 		return problem("unreadable", err.Error())
@@ -364,6 +438,47 @@ func (v *verifier) check(ctx context.Context, entry catalog.Entry) (*catalog.Ver
 	default:
 		return problem("modified", "")
 	}
+}
+
+// fileReader keeps a long read observable: it reports progress and writes
+// the run's heartbeat between chunks, so another process can tell this run
+// is alive while one huge file is hashed.
+type fileReader struct {
+	ctx context.Context
+	v   *verifier
+	r   io.Reader
+}
+
+func (f *fileReader) Read(p []byte) (int, error) {
+	n, err := f.r.Read(p)
+	if n > 0 {
+		f.v.reading += int64(n)
+		if tickErr := f.v.tick(); tickErr != nil {
+			return n, tickErr
+		}
+	}
+	return n, err
+}
+
+func (v *verifier) tick() error {
+	now := time.Now()
+	if now.Sub(v.heartbeat) >= v.options.HeartbeatEvery {
+		v.heartbeat = now
+		written, err := v.catalog.HeartbeatVerifyRun(context.Background(), v.run.ID, v.written)
+		if errors.Is(err, catalog.ErrVerifyRunNotRunning) {
+			return err
+		}
+		// Any other failure (a busy catalog) is retried at the next beat;
+		// the next batch save reports it if it persists.
+		v.written = written
+	}
+	if v.options.OnProgress != nil && now.Sub(v.reported) >= time.Second {
+		v.reported = now
+		progress := v.progress
+		progress.Bytes += v.reading
+		v.options.OnProgress(progress)
+	}
+	return nil
 }
 
 // checkRoot verifies the mount is still the same, readable directory, both
@@ -410,11 +525,12 @@ func (v *verifier) save(status, failure string) error {
 	next.VerifyCounts.Add(v.pending)
 	next.LastPath, next.Status, next.Failure = v.lastPath, status, failure
 	stamp(&next)
-	if err := v.catalog.SaveVerifyProgress(context.Background(), next, v.results); err != nil {
+	if err := v.catalog.SaveVerifyProgress(context.Background(), v.written, next, v.results); err != nil {
 		return v.saveError(err)
 	}
 	v.run = next
-	v.pending, v.results, v.files, v.saved = catalog.VerifyCounts{}, nil, 0, time.Now()
+	v.written, v.heartbeat = next.UpdatedAt, time.Now()
+	v.pending, v.results, v.files, v.saved = catalog.VerifyCounts{}, nil, 0, v.heartbeat
 	return nil
 }
 
@@ -433,10 +549,10 @@ func (v *verifier) rootLost(cause error) (catalog.VerifyRun, error) {
 	stopped := v.run
 	stopped.Status, stopped.Failure = "interrupted", cause.Error()
 	stamp(&stopped)
-	if err := v.catalog.SaveVerifyProgress(context.Background(), stopped, nil); err != nil {
+	if err := v.catalog.SaveVerifyProgress(context.Background(), v.written, stopped, nil); err != nil {
 		return v.run, errors.Join(cause, v.saveError(err))
 	}
-	v.run = stopped
+	v.run, v.written = stopped, stopped.UpdatedAt
 	return v.run, fmt.Errorf("verification interrupted (%w); reconnect the drive and resume with --resume", cause)
 }
 

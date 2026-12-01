@@ -93,16 +93,41 @@ func scanVerifyRun(row rowScanner) (VerifyRun, error) {
 	return run, nil
 }
 
-// StartVerifyRun creates a running verification. Older runs of the drive
-// still marked running are marked interrupted first: only one run per drive
-// is ever "the" running one.
+// VerifyStaleAfter is how long a running verification may go without a
+// heartbeat (a progress save or HeartbeatVerifyRun) before another process
+// may treat it as abandoned. A live verify writes at least every 30 seconds.
+const VerifyStaleAfter = 5 * time.Minute
+
+const abandonedFailure = "abandoned: no heartbeat for 5 minutes (the verify process stopped or hung)"
+
+// ErrVerifyBusy reports that another process is verifying the drive.
+var ErrVerifyBusy = errors.New("the drive is already being verified")
+
+func staleBefore(now int64) int64 { return now - int64(VerifyStaleAfter/time.Second) }
+
+// StartVerifyRun creates a running verification. It refuses with
+// ErrVerifyBusy while another run of the drive is running with a recent
+// heartbeat; running runs without one are abandoned and marked interrupted
+// first, so only one run per drive is ever "the" running one.
 func (c *Catalog) StartVerifyRun(ctx context.Context, driveID string, snapshotID int64, mountPath string) (VerifyRun, error) {
 	var id int64
 	err := c.inTx(ctx, "verification start", func(ctx context.Context, tx *sql.Tx) error {
 		now := time.Now().Unix()
-		if _, err := tx.ExecContext(ctx, `UPDATE verify_runs SET status='interrupted', updated_at=?
-			WHERE drive_id=? AND status='running'`, now, driveID); err != nil {
-			return fmt.Errorf("interrupt older verification: %w", err)
+		// Writing first takes the write lock, so the check below cannot race
+		// with another process starting a run.
+		if _, err := tx.ExecContext(ctx, `UPDATE verify_runs SET status='interrupted', updated_at=?,
+			failure=CASE WHEN failure='' THEN ? ELSE failure END
+			WHERE drive_id=? AND status='running' AND updated_at<?`, now, abandonedFailure, driveID, staleBefore(now)); err != nil {
+			return fmt.Errorf("interrupt abandoned verification: %w", err)
+		}
+		var busyID, busyUpdated int64
+		err := tx.QueryRowContext(ctx, `SELECT id, updated_at FROM verify_runs WHERE drive_id=? AND status='running'
+			ORDER BY id DESC LIMIT 1`, driveID).Scan(&busyID, &busyUpdated)
+		if err == nil {
+			return verifyBusyError(busyID, busyUpdated, now)
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("check running verification: %w", err)
 		}
 		inserted, err := tx.ExecContext(ctx, `INSERT INTO verify_runs
 			(drive_id, snapshot_id, mount_path, status, started_at, updated_at) VALUES(?,?,?,'running',?,?)`,
@@ -148,27 +173,68 @@ func (c *Catalog) HasFullHashes(ctx context.Context, snapshotID int64) (bool, er
 	return found, nil
 }
 
-// ResumeVerifyRun marks the drive's latest run running again if it is running
-// or interrupted, clears its stop reason and records the mount it now reads.
+// ResumeVerifyRun marks the drive's latest run running again if it is
+// interrupted, or running but abandoned (no heartbeat for VerifyStaleAfter),
+// clears its stop reason and records the mount it now reads. A running run
+// with a recent heartbeat belongs to a live process: ErrVerifyBusy.
 func (c *Catalog) ResumeVerifyRun(ctx context.Context, id int64, mountPath string) error {
+	now := time.Now().Unix()
 	result, err := c.db.ExecContext(ctx, `UPDATE verify_runs SET status='running', failure='', mount_path=?, updated_at=?
-		WHERE id=? AND status IN ('running','interrupted')
+		WHERE id=? AND (status='interrupted' OR (status='running' AND updated_at<?))
 		AND id=(SELECT MAX(id) FROM verify_runs AS newer WHERE newer.drive_id=verify_runs.drive_id)`,
-		mountPath, time.Now().Unix(), id)
+		mountPath, now, id, staleBefore(now))
 	if err != nil {
 		return fmt.Errorf("resume verification: %w", err)
 	}
 	if changed, err := result.RowsAffected(); err != nil || changed != 1 {
+		if run, err := c.GetVerifyRun(ctx, id); err == nil && run.Status == "running" {
+			return verifyBusyError(id, run.UpdatedAt.Unix(), now)
+		}
 		return fmt.Errorf("verification run %d can no longer be resumed", id)
 	}
 	return nil
 }
 
+func verifyBusyError(id, updated, now int64) error {
+	return fmt.Errorf("%w: run %d is running in another process (last heartbeat %ds ago); stop it there, or, if that process is gone, retry once its heartbeat is %s old",
+		ErrVerifyBusy, id, max(now-updated, 0), VerifyStaleAfter)
+}
+
+// HeartbeatVerifyRun records that the process owning a running run is alive
+// while it reads one long file. since is the run's updated_at as this process
+// last wrote it; if anything else wrote the run since (another process took
+// over an abandoned run, or finished it), it returns ErrVerifyRunNotRunning.
+func (c *Catalog) HeartbeatVerifyRun(ctx context.Context, id int64, since time.Time) (time.Time, error) {
+	now := time.Now().UTC().Truncate(time.Second)
+	result, err := c.db.ExecContext(ctx, `UPDATE verify_runs SET updated_at=? WHERE id=? AND status='running' AND updated_at=?`,
+		now.Unix(), id, since.Unix())
+	if err != nil {
+		return since, fmt.Errorf("verification heartbeat: %w", err)
+	}
+	if changed, err := result.RowsAffected(); err != nil || changed != 1 {
+		return since, fmt.Errorf("%w (run %d)", ErrVerifyRunNotRunning, id)
+	}
+	return now, nil
+}
+
+// VerifyTotals counts a reference snapshot's files and the bytes of those
+// with a full SHA-256, which is what a complete verification reads.
+func (c *Catalog) VerifyTotals(ctx context.Context, snapshotID int64) (files, hashedBytes int64, err error) {
+	err = c.db.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(SUM(CASE WHEN hash LIKE 'sha256:%' THEN size END), 0)
+		FROM entries WHERE snapshot_id=? AND kind='file'`, snapshotID).Scan(&files, &hashedBytes)
+	if err != nil {
+		return 0, 0, fmt.Errorf("count reference files: %w", err)
+	}
+	return files, hashedBytes, nil
+}
+
 // SaveVerifyProgress commits one batch in a single short transaction: the
 // run's counters, resume point, status and timestamps, plus its non-OK
 // results. Results are keyed by (run, path) and replaced, so a batch replayed
-// after a resume is idempotent. Only a run that is still running can be saved.
-func (c *Catalog) SaveVerifyProgress(ctx context.Context, run VerifyRun, results []VerifyResult) error {
+// after a resume is idempotent. Only a run that is still running, and whose
+// updated_at is still since (the value this process last wrote), can be
+// saved; otherwise another process owns it now (ErrVerifyRunNotRunning).
+func (c *Catalog) SaveVerifyProgress(ctx context.Context, since time.Time, run VerifyRun, results []VerifyResult) error {
 	return c.inTx(ctx, "verification progress", func(ctx context.Context, tx *sql.Tx) error {
 		var completed any
 		if !run.CompletedAt.IsZero() {
@@ -176,9 +242,9 @@ func (c *Catalog) SaveVerifyProgress(ctx context.Context, run VerifyRun, results
 		}
 		updated, err := tx.ExecContext(ctx, `UPDATE verify_runs SET status=?, last_path=?,
 			files_ok=?, files_corrupt=?, files_modified=?, files_missing=?, files_unreadable=?, files_unhashed=?,
-			bytes_read=?, updated_at=?, completed_at=?, failure=? WHERE id=? AND status='running'`,
+			bytes_read=?, updated_at=?, completed_at=?, failure=? WHERE id=? AND status='running' AND updated_at=?`,
 			run.Status, run.LastPath, run.FilesOK, run.FilesCorrupt, run.FilesModified, run.FilesMissing,
-			run.FilesUnreadable, run.FilesUnhashed, run.BytesRead, run.UpdatedAt.Unix(), completed, run.Failure, run.ID)
+			run.FilesUnreadable, run.FilesUnhashed, run.BytesRead, run.UpdatedAt.Unix(), completed, run.Failure, run.ID, since.Unix())
 		if err != nil {
 			return fmt.Errorf("save verification progress: %w", err)
 		}
