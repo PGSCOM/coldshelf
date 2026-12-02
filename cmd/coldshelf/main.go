@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/CAOShurong/coldshelf/internal/archive"
 	"io"
 	"os"
 	"os/exec"
@@ -72,6 +73,8 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return restoreCommand(args[1:], stdout, stderr)
 	case "migrate":
 		return migrateCommand(args[1:], stdout, stderr)
+	case "archive":
+		return archiveCommand(args[1:], stdout, stderr)
 	case "search":
 		return searchCommand(args[1:], stdout, stderr)
 	case "drives":
@@ -157,6 +160,9 @@ Usage:
   coldshelf serve --lan --listen ADDR:PORT --token-file FILE (--tls-cert C --tls-key K | --tls-self-signed) [--allowed-host NAME]... [--lan-allow-writes]
   coldshelf token new --out FILE
   coldshelf scan PATH [--name NAME] [--drive ID] [--hash none|quick|full] [--exclude GLOB]... [--max-rate RATE] [--force-identity] [--json]
+  coldshelf scan PATH ... [--index-archives] [--archive-member-limit N]
+  coldshelf archive DRIVE ARCHIVE_PATH [--limit N] [--json]
+  coldshelf search QUERY [--archives] ...
   coldshelf scan PATH --drive ID --resume [same --hash and --exclude as the interrupted scan]
   coldshelf verify DRIVE --path MOUNT [--resume] [--order path|tape] [--max-rate RATE] [--allow-unhashed] [--force-identity] [--json]
   coldshelf restore DRIVE --path MOUNT --dest DIR [--prefix P]... [--files-from FILE] [--resume] [--order path|tape] [--allow-unhashed] [--max-rate RATE] [--force-identity] [--json]
@@ -200,6 +206,8 @@ when every file of OLD is on NEW with the same SHA-256; see docs/MIGRATION.md.
 auto is for a box that runs when a drive is plugged in; it never mounts
 anything. See docs/AUTOMATION.md. A scan stopped with Ctrl-C (or killed) keeps
 what it read and continues with --resume. See docs/SCANNING.md.
+--index-archives reads .zip/.tar/.tar.gz files (never extracting) so search
+--archives finds their members; see docs/ARCHIVES.md.
 prune only lists what it would delete unless --yes; it folds history into the
 fixity ledger and writes a verified backup first. See docs/LEDGER.md.
 
@@ -294,10 +302,12 @@ func scanCommand(args []string, stdout, stderr io.Writer) error {
 	jsonOutput := flags.Bool("json", false, "print machine-readable JSON")
 	forceIdentity := flags.Bool("force-identity", false, "scan even if the mount's physical identity belongs to another drive")
 	resume := flags.Bool("resume", false, "continue the drive's interrupted scan (needs --drive and the same path, --hash and --exclude)")
+	indexArchives := flags.Bool("index-archives", false, "list the members of .zip, .tar and .tar.gz files so search --archives finds them (read-only; see docs/ARCHIVES.md)")
+	memberLimit := flags.Int("archive-member-limit", archive.DefaultLimits.MaxMembers, "most members listed from one archive; a bigger one is recorded as a scan error")
 	var excludes stringListFlag
 	flags.Var(&excludes, "exclude", "glob to exclude; repeatable")
 	maxRate := rateFlag(flags, "limit hashing reads to this many bytes per second, such as 50M or 1G")
-	if err := flags.Parse(interspersed(args, "json", "force-identity", "resume")); err != nil {
+	if err := flags.Parse(interspersed(args, "json", "force-identity", "resume", "index-archives")); err != nil {
 		return err
 	}
 	if flags.NArg() != 1 {
@@ -351,7 +361,7 @@ func scanCommand(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	scanOptions := catalog.ScanOptions{HashMode: string(mode), Exclude: excludes}
+	scanOptions := catalog.ScanOptions{HashMode: string(mode), Exclude: excludes, IndexArchives: *indexArchives}
 	var writer *catalog.SnapshotWriter
 	if *resume {
 		writer, err = c.ResumeScan(ctx, drive.ID, root, scanOptions)
@@ -374,7 +384,13 @@ func scanCommand(args []string, stdout, stderr io.Writer) error {
 		}
 	}()
 	started := time.Now()
-	result, err := scanner.Scan(ctx, root, scanner.Options{HashMode: mode, Exclude: excludes, MaxRate: *maxRate, Skip: writer.Has}, writer.Add,
+	result, err := scanner.Scan(ctx, root, scanner.Options{HashMode: mode, Exclude: excludes, MaxRate: *maxRate, Skip: writer.Has},
+		func(entry catalog.Entry) error {
+			if !*indexArchives || entry.Kind != "file" {
+				return writer.Add(entry)
+			}
+			return addIndexingArchive(ctx, writer, root, entry, archive.Limits{MaxMembers: *memberLimit})
+		},
 		func(progress scanner.Progress) {
 			if !*jsonOutput {
 				fmt.Fprintf(stderr, "\rIndexed %d files · %s", progress.Files, humanBytes(progress.Bytes))
@@ -399,6 +415,9 @@ func scanCommand(args []string, stdout, stderr io.Writer) error {
 		resumeCommand := fmt.Sprintf("coldshelf scan %q --drive %s --hash %s", root, drive.ID, mode)
 		for _, pattern := range excludes {
 			resumeCommand += fmt.Sprintf(" --exclude %q", pattern)
+		}
+		if *indexArchives {
+			resumeCommand += " --index-archives"
 		}
 		return fmt.Errorf("scan interrupted; snapshot %d stays resumable for %d days: %s --resume",
 			writer.ID(), int(catalog.ScanResumableFor.Hours()/24), resumeCommand)
@@ -551,8 +570,9 @@ func searchCommand(args []string, stdout, stderr io.Writer) error {
 	drive := flags.String("drive", "", "limit search to one drive ID")
 	project := flags.String("project", "", "limit search to the folders of one project (name or ID)")
 	limit := flags.Int("limit", 100, "maximum results")
+	archives := flags.Bool("archives", false, "also search the members of archives indexed with scan --index-archives")
 	jsonOutput := flags.Bool("json", false, "print machine-readable JSON")
-	if err := flags.Parse(interspersed(args, "json")); err != nil {
+	if err := flags.Parse(interspersed(args, "json", "archives")); err != nil {
 		return err
 	}
 	query := strings.TrimSpace(strings.Join(flags.Args(), " "))
@@ -580,13 +600,31 @@ func searchCommand(args []string, stdout, stderr io.Writer) error {
 	} else if hits, err = c.Search(context.Background(), query, *drive, *limit); err != nil {
 		return err
 	}
+	var members []catalog.ArchiveHit
+	if *archives {
+		if *project != "" {
+			return errors.New("--archives works with --drive or all drives, not --project")
+		}
+		if members, err = c.SearchArchiveMembers(context.Background(), query, *drive, *limit); err != nil {
+			return err
+		}
+	}
 	if *jsonOutput {
+		if *archives {
+			return json.NewEncoder(stdout).Encode(struct {
+				Files          []catalog.SearchHit  `json:"files"`
+				ArchiveMembers []catalog.ArchiveHit `json:"archive_members"`
+			}{hits, members})
+		}
 		return json.NewEncoder(stdout).Encode(hits)
 	}
 	for _, hit := range hits {
 		fmt.Fprintf(stdout, "%s\t%s\t%s\t%s\n", hit.DriveName, humanBytes(hit.Size), hit.Kind, hit.Path)
 	}
-	if len(hits) == 0 {
+	for _, hit := range members {
+		fmt.Fprintf(stdout, "%s\t%s\tmember\t%s\t%s\n", hit.DriveName, humanBytes(hit.Size), hit.ContainerPath, hit.MemberPath)
+	}
+	if len(hits)+len(members) == 0 {
 		fmt.Fprintln(stdout, "No matches.")
 	}
 	return nil
