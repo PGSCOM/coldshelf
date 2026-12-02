@@ -59,7 +59,8 @@ coldshelf.exe serve --open
 background, service, or automated use: explicit `coldshelf serve` never launches
 a browser. Running `coldshelf` with no subcommand remains the convenient
 interactive shortcut and opens the interface. The server refuses non-loopback
-addresses, so another device cannot read your catalog by accident.
+addresses, so another device cannot read your catalog by accident. To share
+it on your network on purpose, use the opt-in, authenticated [LAN mode](docs/LAN.md).
 
 You can also start from the interface: run `coldshelf`, choose **Scan a drive**, and enter its mounted path.
 
@@ -157,10 +158,10 @@ Read the [architecture](docs/ARCHITECTURE.md) for the schema and failure model.
 
 ## Privacy and safety
 
-- The default server listens only on `127.0.0.1`; non-loopback binding is rejected.
+- The default server listens only on `127.0.0.1`; non-loopback binding is rejected unless you opt in to [LAN mode](docs/LAN.md) (TLS, token, read-only by default).
 - Host-header and cross-origin checks reduce browser-based attacks against the local API.
 - A restrictive Content Security Policy blocks remote scripts, fonts, images, frames, and network calls.
-- There is no telemetry, analytics, updater, login, cloud sync, or hidden network request.
+- There is no telemetry, analytics, updater, cloud sync, login (outside LAN mode), or hidden network request.
 - Scans use filesystem metadata and optional file reads. They never rename, modify, delete, or move source files.
 - ColdShelf stores names and paths. Those can still be sensitive, so protect and back up the database as you would any local index.
 

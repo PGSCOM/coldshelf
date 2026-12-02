@@ -928,9 +928,34 @@ async function openProject(id) {
   }
 }
 
+// LAN mode (docs/LAN.md): show how this browser reached the catalog, offer
+// sign-out for a session, and hide write controls on a read-only connection.
+async function loadAccess() {
+  try {
+    const { lan } = await api("/api/health");
+    if (!lan) return;
+    if (lan.remote) {
+      $("#access-title").textContent = "Shared on your network";
+      $("#access-note").textContent = lan.read_only ? "LAN · read-only" : "LAN · changes allowed";
+    } else {
+      $("#access-title").textContent = "This machine";
+      $("#access-note").textContent = "LAN mode on · local access";
+    }
+    $("#signout-form").hidden = !lan.session;
+    document.body.classList.toggle("read-only", Boolean(lan.read_only));
+  } catch {}
+}
+
 function bindEvents() {
   $$("[data-view]").forEach((button) => button.addEventListener("click", () => showView(button.dataset.view)));
   $("#scan-button").addEventListener("click", () => openScanDialog());
+  // fetch, not a plain form post: the page's no-referrer policy would make
+  // the browser send "Origin: null", which the server refuses.
+  $("#signout-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    try { await fetch("/logout", { method: "POST" }); } catch {}
+    location.assign("/login");
+  });
   $("#refresh-library").addEventListener("click", loadLibrary);
   $("#field-note-action").addEventListener("click", () => state.drives.length ? openDrive(state.drives[0].id) : openScanDialog());
   $("#export-json").addEventListener("click", () => { location.href = "/api/export?format=json"; });
@@ -969,6 +994,7 @@ function bindEvents() {
 }
 
 bindEvents();
+loadAccess();
 loadLibrary();
 const initialView = location.hash.slice(1);
 if (["dashboard", "search", "duplicates", "projects"].includes(initialView)) showView(initialView);
