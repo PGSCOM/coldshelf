@@ -250,9 +250,12 @@ func (c *Catalog) markPruned(ctx context.Context, driveID string, id int64) (str
 }
 
 // deletePruned deletes a marked snapshot's entries in bounded batches (the
-// entries_ad trigger removes their FTS rows), then the snapshot row, whose
-// scan errors, scan run and import record cascade.
+// entries_ad trigger removes their FTS rows), then the snapshot's archive members and the
+// snapshot row, whose scan errors, scan run and import record cascade.
 func (c *Catalog) deletePruned(ctx context.Context, id int64) (entries, scanErrors int64, err error) {
+	if err := c.deleteMembersBatched(ctx, `m.snapshot_id=?`, id); err != nil {
+		return 0, 0, err
+	}
 	for {
 		deleted, err := c.db.ExecContext(ctx, `DELETE FROM entries WHERE id IN
 			(SELECT id FROM entries WHERE snapshot_id=? LIMIT ?)`, id, ledgerBatch)

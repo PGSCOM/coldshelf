@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 )
 
 // Fork-owned schema. Upstream tables and metadata.schema_version are never
@@ -18,19 +19,24 @@ import (
 // catalog that observed it. The same holds for SMART reports and drive events.
 const (
 	preservationVersionKey    = "preservation_schema_version"
-	preservationSchemaVersion = 9
+	preservationSchemaVersion = 10
 )
+
+// scanErrorsDDL is the current scan_errors table. Version 10 added op
+// 'archive' (an archive that could not be listed); older catalogs get the
+// table rebuilt by migratePreservationTx because SQLite cannot alter a CHECK.
+const scanErrorsDDL = `CREATE TABLE IF NOT EXISTS scan_errors (
+			snapshot_id INTEGER NOT NULL REFERENCES snapshots(id) ON DELETE CASCADE,
+			path TEXT NOT NULL,
+			op TEXT NOT NULL CHECK (op IN ('walk','stat','hash','archive')),
+			message TEXT NOT NULL,
+			PRIMARY KEY (snapshot_id, path, op)
+		)`
 
 var preservationSchemaStatements = []string{
 	// Version 1: per-path read errors of a scan. path is catalog-relative with
 	// '/' separators; '' is the scan root itself.
-	`CREATE TABLE IF NOT EXISTS scan_errors (
-			snapshot_id INTEGER NOT NULL REFERENCES snapshots(id) ON DELETE CASCADE,
-			path TEXT NOT NULL,
-			op TEXT NOT NULL CHECK (op IN ('walk','stat','hash')),
-			message TEXT NOT NULL,
-			PRIMARY KEY (snapshot_id, path, op)
-		)`,
+	scanErrorsDDL,
 	// Version 2: verification runs against a reference snapshot. last_path is
 	// the resume point in BINARY path order; only non-OK results get a row.
 	`CREATE TABLE IF NOT EXISTS verify_runs (
@@ -240,6 +246,33 @@ var preservationSchemaStatements = []string{
 			drive_id TEXT NOT NULL REFERENCES drives(id) ON DELETE CASCADE,
 			pruned_at INTEGER NOT NULL
 		)`,
+	// Version 10: members of archives (.zip, .tar, .tar.gz) indexed by
+	// scan --index-archives. member_path is verbatim data, never a filesystem
+	// path. Rows belong to their snapshot (ON DELETE CASCADE; prune also
+	// deletes them in batches first). archive_members_fts is an external-
+	// content FTS5 index over member_path, kept by triggers like entries_fts.
+	// See docs/ARCHIVES.md.
+	`CREATE TABLE IF NOT EXISTS archive_members (
+			snapshot_id INTEGER NOT NULL REFERENCES snapshots(id) ON DELETE CASCADE,
+			container_path TEXT NOT NULL,
+			member_path TEXT NOT NULL,
+			size INTEGER NOT NULL,
+			modified_at INTEGER NOT NULL DEFAULT 0,
+			crc32 INTEGER NOT NULL DEFAULT 0,
+			PRIMARY KEY (snapshot_id, container_path, member_path)
+		)`,
+	`CREATE VIRTUAL TABLE IF NOT EXISTS archive_members_fts USING fts5(
+			member_path,
+			content='archive_members',
+			content_rowid='rowid',
+			tokenize='unicode61 remove_diacritics 2'
+		)`,
+	`CREATE TRIGGER IF NOT EXISTS archive_members_ai AFTER INSERT ON archive_members BEGIN
+			INSERT INTO archive_members_fts(rowid, member_path) VALUES (new.rowid, new.member_path);
+		END`,
+	`CREATE TRIGGER IF NOT EXISTS archive_members_ad AFTER DELETE ON archive_members BEGIN
+			INSERT INTO archive_members_fts(archive_members_fts, rowid, member_path) VALUES ('delete', old.rowid, old.member_path);
+		END`,
 }
 
 // migratePreservationTx creates the fork tables after the upstream migration.
@@ -253,9 +286,30 @@ func migratePreservationTx(ctx context.Context, tx *sql.Tx) error {
 	if err != nil {
 		return err
 	}
+	var tableSQL string
+	err = tx.QueryRowContext(ctx, `SELECT sql FROM sqlite_master WHERE type='table' AND name='scan_errors'`).Scan(&tableSQL)
+	rebuild := err == nil && !strings.Contains(tableSQL, "'archive'")
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("read scan_errors definition: %w", err)
+	}
+	if rebuild {
+		if _, err := tx.ExecContext(ctx, `ALTER TABLE scan_errors RENAME TO scan_errors_old`); err != nil {
+			return fmt.Errorf("migrate scan_errors: %w", err)
+		}
+	}
 	for _, statement := range preservationSchemaStatements {
 		if _, err := tx.ExecContext(ctx, statement); err != nil {
 			return fmt.Errorf("migrate preservation schema: %w", err)
+		}
+	}
+	if rebuild {
+		for _, statement := range []string{
+			`INSERT INTO scan_errors SELECT snapshot_id, path, op, message FROM scan_errors_old`,
+			`DROP TABLE scan_errors_old`,
+		} {
+			if _, err := tx.ExecContext(ctx, statement); err != nil {
+				return fmt.Errorf("migrate scan_errors: %w", err)
+			}
 		}
 	}
 	if recorded == preservationSchemaVersion {

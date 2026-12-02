@@ -167,7 +167,7 @@ func (c *Catalog) migrationReadErrors(ctx context.Context, report *MigrationRepo
 		return fmt.Errorf("read old snapshot: %w", err)
 	}
 	report.OldScannedAt = time.Unix(completed, 0).UTC()
-	rows, err := c.db.QueryContext(ctx, `SELECT path FROM scan_errors WHERE snapshot_id=? GROUP BY path ORDER BY path`, report.OldSnapshot)
+	rows, err := c.db.QueryContext(ctx, `SELECT path FROM scan_errors WHERE snapshot_id=? AND op<>'archive' GROUP BY path ORDER BY path`, report.OldSnapshot)
 	if err != nil {
 		return fmt.Errorf("list scan errors: %w", err)
 	}

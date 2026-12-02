@@ -19,10 +19,13 @@ import (
 // BatchRows and BatchEvery bound each commit (zero means 2000 entries or 2
 // seconds, whichever comes first).
 type ScanOptions struct {
-	HashMode   string
-	Exclude    []string
-	BatchRows  int
-	BatchEvery time.Duration
+	HashMode string
+	Exclude  []string
+	// IndexArchives is recorded so a resume repeats --index-archives: the
+	// containers already stored carry their members.
+	IndexArchives bool
+	BatchRows     int
+	BatchEvery    time.Duration
 }
 
 // ScanResumableFor is how long an interrupted scan stays resumable after its
@@ -56,6 +59,7 @@ type SnapshotWriter struct {
 	batchEvery     time.Duration
 	pending        []Entry
 	pendingErrors  []ScanError
+	pendingMembers []ArchiveMember
 	lastFlush      time.Time
 	fileCount      int64
 	directoryCount int64
@@ -236,7 +240,8 @@ func scanOptionsJSON(sourcePath string, options ScanOptions) string {
 		Root     string   `json:"root"`
 		HashMode string   `json:"hash_mode"`
 		Exclude  []string `json:"exclude"`
-	}{sourcePath, hashMode, slices.Compact(excludes)})
+		Archives bool     `json:"index_archives,omitempty"`
+	}{sourcePath, hashMode, slices.Compact(excludes), options.IndexArchives})
 	return string(encoded)
 }
 
@@ -245,6 +250,7 @@ func describeScanOptions(encoded string) string {
 		Root     string   `json:"root"`
 		HashMode string   `json:"hash_mode"`
 		Exclude  []string `json:"exclude"`
+		Archives bool     `json:"index_archives"`
 	}
 	if json.Unmarshal([]byte(encoded), &options) != nil {
 		return "unknown"
@@ -252,6 +258,9 @@ func describeScanOptions(encoded string) string {
 	out := fmt.Sprintf("path %s, --hash %s", options.Root, options.HashMode)
 	for _, pattern := range options.Exclude {
 		out += " --exclude " + pattern
+	}
+	if options.Archives {
+		out += " --index-archives"
 	}
 	return out
 }
@@ -333,13 +342,13 @@ func (w *SnapshotWriter) Add(entry Entry) error {
 	} else if entry.Kind == "directory" {
 		w.directoryCount++
 	}
-	if len(w.pending) < w.batchRows && time.Since(w.lastFlush) < w.batchEvery {
+	if len(w.pending)+len(w.pendingMembers) < w.batchRows && time.Since(w.lastFlush) < w.batchEvery {
 		return nil
 	}
 	err := w.commitBatch(w.ctx, "running", nil)
 	// ponytail: a catalog briefly locked by another writer only delays the
 	// batch; past 20 batches buffered in memory the scan stops (resumable).
-	if err != nil && (!isBusy(err) || len(w.pending) >= 20*w.batchRows) {
+	if err != nil && (!isBusy(err) || len(w.pending)+len(w.pendingMembers) >= 20*w.batchRows) {
 		return err
 	}
 	return nil
@@ -374,6 +383,9 @@ func (w *SnapshotWriter) commitBatch(ctx context.Context, status string, then fu
 				}
 			}
 		}
+		if err := insertArchiveMembers(ctx, tx, w.snapshotID, w.pendingMembers); err != nil {
+			return err
+		}
 		if err := insertScanErrors(ctx, tx, w.snapshotID, w.pendingErrors); err != nil {
 			return err
 		}
@@ -402,7 +414,7 @@ func (w *SnapshotWriter) commitBatch(ctx context.Context, status string, then fu
 		return err
 	}
 	w.storedErrors += int64(len(w.pendingErrors))
-	w.pending, w.pendingErrors, w.lastFlush = w.pending[:0], nil, time.Now()
+	w.pending, w.pendingErrors, w.pendingMembers, w.lastFlush = w.pending[:0], nil, nil, time.Now()
 	return nil
 }
 
@@ -431,7 +443,7 @@ func (w *SnapshotWriter) AddError(path, op string, err error) {
 		return
 	}
 	switch op {
-	case "walk", "stat", "hash":
+	case "walk", "stat", "hash", "archive":
 	default:
 		return // scan_errors accepts only these operations; it stays counted.
 	}
@@ -539,7 +551,7 @@ func (w *SnapshotWriter) Fail(cause error) error {
 	if err == nil && !owned {
 		// Another process resumed (or ended) this scan: leave its snapshot,
 		// events and errors alone.
-		w.pending, w.pendingErrors = nil, nil
+		w.pending, w.pendingErrors, w.pendingMembers = nil, nil, nil
 		return nil
 	}
 	_ = w.catalog.RecordDriveEvent(ctx, w.driveID, EventScanned,
@@ -553,7 +565,7 @@ func (w *SnapshotWriter) Fail(cause error) error {
 			return insertScanErrors(ctx, tx, w.snapshotID, w.pendingErrors)
 		})
 	}
-	w.pending, w.pendingErrors = nil, nil
+	w.pending, w.pendingErrors, w.pendingMembers = nil, nil, nil
 	_ = w.catalog.dropFailedPartials(ctx, w.driveID)
 	return err
 }
@@ -563,6 +575,10 @@ func (w *SnapshotWriter) Fail(cause error) error {
 // snapshot never keeps entries, as before scans were batched. FTS rows go
 // with them through the entries_ad trigger.
 func (c *Catalog) dropFailedPartials(ctx context.Context, driveID string) error {
+	if err := c.deleteMembersBatched(ctx, `m.snapshot_id IN (SELECT r.snapshot_id FROM scan_runs r
+		JOIN snapshots s ON s.id=r.snapshot_id AND s.status='failed' WHERE r.drive_id=?)`, driveID); err != nil {
+		return err
+	}
 	for {
 		result, err := c.db.ExecContext(ctx, `DELETE FROM entries WHERE id IN (SELECT e.id FROM scan_runs r
 			JOIN snapshots s ON s.id=r.snapshot_id AND s.status='failed'
