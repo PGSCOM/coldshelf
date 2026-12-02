@@ -113,6 +113,8 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return historyCommand(args[1:], stdout, stderr)
 	case "prune":
 		return pruneCommand(args[1:], stdout, stderr)
+	case "scan-remote":
+		return scanRemoteCommand(args[1:], stdout, stderr)
 	case "import-efu":
 		return importEFUCommand(args[1:], stdout, stderr)
 	case "import-catalog":
@@ -190,6 +192,7 @@ Usage:
   coldshelf ledger build [DRIVE] [--json]
   coldshelf history DRIVE PATH [--json]
   coldshelf prune DRIVE --keep-last N [--keep-within DAYS] [--yes [--no-backup]] [--json]
+  coldshelf scan-remote NAME (--rclone REMOTE:path | --from-json FILE) [--trust-remote-hashes] [--location TEXT]
   coldshelf import-efu FILE --name NAME [--strip-prefix PATH]
   coldshelf import-catalog FILE [--dry-run] [--rename-conflicts] [--trust-full-hashes]
   coldshelf demo [--db FILE] [--serve] [--open]
