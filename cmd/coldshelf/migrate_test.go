@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -99,8 +100,8 @@ func assertRetired(t *testing.T, dbPath, drive string, want bool) {
 // not pass, and retire must refuse, even though every cataloged file is on NEW.
 func TestMigrateCheckFailsOnOldReadErrors(t *testing.T) {
 	t.Parallel()
-	if os.Geteuid() == 0 {
-		t.Skip("root reads unreadable directories")
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs POSIX permissions enforced for the current user")
 	}
 	dbPath := filepath.Join(t.TempDir(), "catalog.db")
 	oldRoot := filepath.Join(t.TempDir(), "Old")

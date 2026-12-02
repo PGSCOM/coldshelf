@@ -368,6 +368,9 @@ func TestWrongMountIsRefusedBeforeAnyRun(t *testing.T) {
 
 func TestRootLostMidRunIsInterruptedWithoutMissingResults(t *testing.T) {
 	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows keeps an open directory root locked against renames")
+	}
 	f := newFixture(t)
 	// After the third file, delete the fourth and unplug the drive. The fourth
 	// file then looks missing, but only because the root is gone.

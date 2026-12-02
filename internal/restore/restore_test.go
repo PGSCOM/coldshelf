@@ -126,7 +126,15 @@ func sourceState(t *testing.T, root string) map[string]string {
 // 2, like a drive mounted next to the destination disk.
 func (f *fixture) options() Options {
 	return Options{Mount: f.root, Dest: f.dest, Identify: noIdentity, deviceOf: func(path string) (uint64, error) {
-		if within(path, f.root) {
+		pathInfo, err := os.Stat(path)
+		if err != nil {
+			return 0, err
+		}
+		rootInfo, err := os.Stat(f.root)
+		if err != nil {
+			return 0, err
+		}
+		if os.SameFile(pathInfo, rootInfo) {
 			return 1, nil
 		}
 		return 2, nil
@@ -189,8 +197,17 @@ func TestRestoreCopiesEveryFileVerifiedWithItsDate(t *testing.T) {
 			t.Fatalf("%s mtime = %v, want %v", name, info.ModTime(), mtime)
 		}
 	}
-	if stored, err := f.c.ListRestoreRuns(context.Background(), f.drive.ID, 10); err != nil || len(stored) != 1 || stored[0].DestPath != f.dest {
+	stored, err := f.c.ListRestoreRuns(context.Background(), f.drive.ID, 10)
+	if err != nil || len(stored) != 1 {
 		t.Fatalf("stored runs = %#v, %v", stored, err)
+	}
+	storedDest, err := os.Stat(stored[0].DestPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dest, err := os.Stat(f.dest)
+	if err != nil || !os.SameFile(storedDest, dest) {
+		t.Fatalf("stored destination %s is not %s: %v", stored[0].DestPath, f.dest, err)
 	}
 
 	// Restoring again into the same destination changes nothing.
@@ -247,7 +264,8 @@ func TestRestoreNeverTouchesExistingFiles(t *testing.T) {
 	for path, content := range map[string]string{same: "content of a.txt", other: "my newer edit"} {
 		data, _ := os.ReadFile(path)
 		info, _ := os.Stat(path)
-		if string(data) != content || !info.ModTime().Equal(old) || info.Mode().Perm() != 0o600 {
+		if string(data) != content || !info.ModTime().Equal(old) ||
+			(runtime.GOOS != "windows" && info.Mode().Perm() != 0o600) {
 			t.Fatalf("%s changed: %q %v %v", path, data, info.ModTime(), info.Mode())
 		}
 	}
@@ -408,6 +426,9 @@ func TestRestoreNeverReplacesAFileThatAppearsDuringTheCopy(t *testing.T) {
 
 func TestRestoreStopsWhenTheDriveDisappears(t *testing.T) {
 	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows keeps an open directory root locked against renames")
+	}
 	f := newFixture(t, scanner.HashFull)
 	options := f.options()
 	options.BatchFiles = 1
