@@ -104,6 +104,12 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return manifestCommand(args[1:], stdout, stderr)
 	case "backup":
 		return backupCommand(args[1:], stdout, stderr)
+	case "ledger":
+		return ledgerCommand(args[1:], stdout, stderr)
+	case "history":
+		return historyCommand(args[1:], stdout, stderr)
+	case "prune":
+		return pruneCommand(args[1:], stdout, stderr)
 	case "import-efu":
 		return importEFUCommand(args[1:], stdout, stderr)
 	case "import-catalog":
@@ -175,6 +181,9 @@ Usage:
   coldshelf export [--format json|csv] [--out FILE]
   coldshelf manifest DRIVE [--snapshot ID] [--out FILE] [--allow-unhashed]
   coldshelf backup --out FILE [--json]
+  coldshelf ledger build [DRIVE] [--json]
+  coldshelf history DRIVE PATH [--json]
+  coldshelf prune DRIVE --keep-last N [--keep-within DAYS] [--yes [--no-backup]] [--json]
   coldshelf import-efu FILE --name NAME [--strip-prefix PATH]
   coldshelf import-catalog FILE [--dry-run] [--rename-conflicts] [--trust-full-hashes]
   coldshelf demo [--db FILE] [--serve] [--open]
@@ -191,6 +200,8 @@ when every file of OLD is on NEW with the same SHA-256; see docs/MIGRATION.md.
 auto is for a box that runs when a drive is plugged in; it never mounts
 anything. See docs/AUTOMATION.md. A scan stopped with Ctrl-C (or killed) keeps
 what it read and continues with --resume. See docs/SCANNING.md.
+prune only lists what it would delete unless --yes; it folds history into the
+fixity ledger and writes a verified backup first. See docs/LEDGER.md.
 
 serve listens on loopback only. --lan shares the UI and API on your network
 behind TLS and a token, read-only unless --lan-allow-writes. See docs/LAN.md.`)

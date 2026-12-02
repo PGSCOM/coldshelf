@@ -18,7 +18,7 @@ import (
 // catalog that observed it. The same holds for SMART reports and drive events.
 const (
 	preservationVersionKey    = "preservation_schema_version"
-	preservationSchemaVersion = 8
+	preservationSchemaVersion = 9
 )
 
 var preservationSchemaStatements = []string{
@@ -201,6 +201,29 @@ var preservationSchemaStatements = []string{
 	`CREATE TABLE IF NOT EXISTS restore_run_orders (
 			run_id INTEGER PRIMARY KEY REFERENCES restore_runs(id) ON DELETE CASCADE,
 			read_order TEXT NOT NULL CHECK (read_order IN ('tape'))
+		)`,
+	// Version 9: the fixity ledger. One row per run of identical content
+	// (hash, size, mtime) at a path across consecutive folded snapshots of a
+	// drive, so history survives pruning. Snapshot ids here are deliberately
+	// not foreign keys: they outlive the snapshots prune deletes, and
+	// *_seen_at keep those snapshots' completion times. fixity_folds holds the
+	// last snapshot folded per drive. See docs/LEDGER.md.
+	`CREATE TABLE IF NOT EXISTS fixity_ledger (
+			drive_id TEXT NOT NULL REFERENCES drives(id) ON DELETE CASCADE,
+			path TEXT NOT NULL,
+			hash TEXT NOT NULL,
+			size INTEGER NOT NULL,
+			modified_at INTEGER NOT NULL,
+			first_snapshot_id INTEGER NOT NULL,
+			last_snapshot_id INTEGER NOT NULL,
+			first_seen_at INTEGER NOT NULL,
+			last_seen_at INTEGER NOT NULL,
+			PRIMARY KEY (drive_id, path, first_snapshot_id)
+		)`,
+	`CREATE TABLE IF NOT EXISTS fixity_folds (
+			drive_id TEXT PRIMARY KEY REFERENCES drives(id) ON DELETE CASCADE,
+			snapshot_id INTEGER NOT NULL,
+			updated_at INTEGER NOT NULL
 		)`,
 }
 

@@ -219,8 +219,8 @@ func TestOpenMigratesPreservationVersionSixCatalog(t *testing.T) {
 	createSchemaFixture(t, path, "preservation-v6.sql")
 
 	db := openCatalog(t, path)
-	if got := metadataValue(t, path, "preservation_schema_version"); got != "8" {
-		t.Fatalf("preservation_schema_version = %q, want 8", got)
+	if got := metadataValue(t, path, "preservation_schema_version"); got != "9" {
+		t.Fatalf("preservation_schema_version = %q, want 9", got)
 	}
 	if got := metadataValue(t, path, "schema_version"); got != "2" {
 		t.Fatalf("schema_version = %q, want upstream 2 untouched", got)
