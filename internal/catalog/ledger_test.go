@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -262,6 +263,10 @@ func TestOpenMigratesPreservationVersionEightCatalogToFixityLedger(t *testing.T)
 		t.Fatalf("schema_version = %q, want upstream 2 untouched", got)
 	}
 	raw := openRaw(t, path)
+	var tables int
+	if err := raw.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE name IN ('pruned_imports','fixity_skipped')`).Scan(&tables); err != nil || tables != 2 {
+		t.Fatalf("v9 tables = %d, %v", tables, err)
+	}
 	var kept int
 	if err := raw.QueryRow(`SELECT (SELECT COUNT(*) FROM verify_runs) + (SELECT COUNT(*) FROM verify_run_orders)
 		+ (SELECT COUNT(*) FROM restore_runs) + (SELECT COUNT(*) FROM projects)`).Scan(&kept); err != nil || kept != 5 {
@@ -284,4 +289,88 @@ func TestOpenMigratesPreservationVersionEightCatalogToFixityLedger(t *testing.T)
 		t.Fatalf("the only complete snapshot was pruned: %#v, %v", result, err)
 	}
 	assertCatalogIntegrity(t, path)
+}
+
+var (
+	h1 = "sha256:" + strings.Repeat("a", 64)
+	h2 = "sha256:" + strings.Repeat("b", 64)
+)
+
+func alphaSnapshot(hash string, mtime int64) []catalog.Entry {
+	return []catalog.Entry{ledgerDir, ledgerFile("alpha.txt", hash, mtime)}
+}
+
+func TestReimportAfterPruneDoesNotResurrectSnapshot(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	sourcePath := filepath.Join(t.TempDir(), "source.db")
+	source := openCatalog(t, sourcePath)
+	drive, err := source.CreateDrive(ctx, catalog.NewDrive{Name: "Synced"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeSnapshot(t, source, drive.ID, alphaSnapshot(h1, 10))
+	writeSnapshot(t, source, drive.ID, alphaSnapshot(h2, 20))
+	if err := source.Close(); err != nil {
+		t.Fatal(err)
+	}
+	targetPath := filepath.Join(t.TempDir(), "target.db")
+	target := openCatalog(t, targetPath)
+	if r, err := target.ImportCatalog(ctx, sourcePath, catalog.ImportCatalogOptions{TrustFullHashes: true}); err != nil || r.SnapshotsImported != 2 {
+		t.Fatalf("import = %#v, %v", r, err)
+	}
+	if r, err := target.Prune(ctx, drive.ID, catalog.PruneOptions{KeepLast: 1, NoBackup: true, Now: time.Now()}); err != nil || r.DeletedSnapshots != 1 {
+		t.Fatalf("prune = %#v, %v", r, err)
+	}
+	again, err := target.ImportCatalog(ctx, sourcePath, catalog.ImportCatalogOptions{TrustFullHashes: true})
+	if err != nil || again.SnapshotsImported != 0 || again.SnapshotsPreviouslyPruned != 1 || again.SnapshotsSkipped != 1 {
+		t.Fatalf("re-import = %#v, %v", again, err)
+	}
+	if _, err := target.BuildLedger(ctx, drive.ID); err != nil {
+		t.Fatal(err)
+	}
+	got := spans(t, target, drive.ID, "docs/alpha.txt")
+	if len(got) != 2 || got[0].hash != h1 || got[1].hash != h2 {
+		t.Fatalf("history = %v, want a1 then a2 with no revert", got)
+	}
+}
+
+func TestLedgerSkipsOutOfOrderSnapshot(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "catalog.db")
+	db := openCatalog(t, path)
+	drive, err := db.CreateDrive(ctx, catalog.NewDrive{Name: "Late"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeSnapshot(t, db, drive.ID, alphaSnapshot(h1, 10))
+	newest := writeSnapshot(t, db, drive.ID, alphaSnapshot(h2, 20))
+	if _, err := db.BuildLedger(ctx, drive.ID); err != nil {
+		t.Fatal(err)
+	}
+	// An older scan that is only imported now gets the highest id.
+	late := writeSnapshot(t, db, drive.ID, alphaSnapshot(h1, 10))
+	if _, err := openRaw(t, path).Exec(`UPDATE snapshots SET completed_at=completed_at-1000 WHERE id=?`, late.ID); err != nil {
+		t.Fatal(err)
+	}
+	fold, err := db.BuildLedger(ctx, drive.ID)
+	if err != nil || fold.SnapshotsFolded != 0 || !reflect.DeepEqual(fold.OutOfOrder, []int64{late.ID}) || fold.FoldedThrough != newest.ID {
+		t.Fatalf("fold = %#v, %v", fold, err)
+	}
+	if got := spans(t, db, drive.ID, "docs/alpha.txt"); len(got) != 2 || got[1].hash != h2 {
+		t.Fatalf("history = %v, want no revert to a1", got)
+	}
+	if again, err := db.BuildLedger(ctx, drive.ID); err != nil || len(again.OutOfOrder) != 1 {
+		t.Fatalf("second build = %#v, %v", again, err)
+	}
+	plan, err := db.PlanPrune(ctx, drive.ID, catalog.PruneOptions{KeepLast: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range plan.Delete {
+		if item.ID == late.ID {
+			t.Fatalf("prune would delete the out-of-order snapshot: %#v", plan)
+		}
+	}
 }

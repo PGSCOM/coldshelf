@@ -24,6 +24,7 @@ const snapshotProtection = `CASE
 	WHEN EXISTS(SELECT 1 FROM verify_runs WHERE snapshot_id=s.id) THEN 'referenced by a verify run'
 	WHEN EXISTS(SELECT 1 FROM restore_runs WHERE snapshot_id=s.id) THEN 'referenced by a restore run'
 	WHEN EXISTS(SELECT 1 FROM scan_runs WHERE snapshot_id=s.id AND status<>'complete') THEN 'its scan run is not complete'
+	WHEN EXISTS(SELECT 1 FROM fixity_skipped WHERE snapshot_id=s.id) THEN 'out of order: not in the ledger'
 	WHEN EXISTS(SELECT 1 FROM drive_events WHERE kind='retired'
 		AND (json_extract(detail, '$.old_snapshot')=s.id OR json_extract(detail, '$.new_snapshot')=s.id)) THEN 'referenced by a migration retirement'
 	ELSE '' END`
@@ -270,6 +271,11 @@ func (c *Catalog) deletePruned(ctx context.Context, id int64) (entries, scanErro
 	err = c.inTx(ctx, "prune snapshot", func(ctx context.Context, tx *sql.Tx) error {
 		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM scan_errors WHERE snapshot_id=?`, id).Scan(&scanErrors); err != nil {
 			return fmt.Errorf("count scan errors: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO pruned_imports(digest, drive_id, pruned_at)
+			SELECT i.digest, s.drive_id, ? FROM catalog_imports i JOIN snapshots s ON s.id=i.target_snapshot_id
+			WHERE s.id=? AND s.status='failed' AND s.failure=?`, time.Now().Unix(), id, pruneMarker); err != nil {
+			return fmt.Errorf("remember pruned import: %w", err)
 		}
 		_, err := tx.ExecContext(ctx, `DELETE FROM snapshots WHERE id=? AND status='failed' AND failure=?`, id, pruneMarker)
 		if err != nil {

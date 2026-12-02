@@ -986,6 +986,9 @@ func importCatalogCommand(args []string, stdout, stderr io.Writer) error {
 	fmt.Fprintf(stdout, "%s %d new and %d updated snapshot(s), plus %d entries from %s\n", action, result.SnapshotsImported, result.SnapshotsUpdated, result.EntriesImported, result.Source)
 	fmt.Fprintf(stdout, "  Drives:      %d new, %d existing\n", result.DrivesAdded, result.DrivesMerged)
 	fmt.Fprintf(stdout, "  Skipped:     %d already imported, %d incomplete\n", result.SnapshotsSkipped, result.IncompleteSnapshotsSkipped)
+	if result.SnapshotsPreviouslyPruned > 0 {
+		fmt.Fprintf(stdout, "  Pruned:      %d snapshot(s) previously pruned here were not brought back\n", result.SnapshotsPreviouslyPruned)
+	}
 	if result.FullHashesStripped > 0 {
 		fmt.Fprintf(stdout, "  Hashes:      %d unverified full SHA-256 value(s) removed\n", result.FullHashesStripped)
 	}

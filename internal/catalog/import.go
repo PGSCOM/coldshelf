@@ -44,6 +44,7 @@ type ImportCatalogResult struct {
 	SnapshotsImported          int64                 `json:"snapshots_imported"`
 	SnapshotsUpdated           int64                 `json:"snapshots_updated"`
 	SnapshotsSkipped           int64                 `json:"snapshots_skipped"`
+	SnapshotsPreviouslyPruned  int64                 `json:"snapshots_previously_pruned"`
 	IncompleteSnapshotsSkipped int64                 `json:"incomplete_snapshots_skipped"`
 	EntriesImported            int64                 `json:"entries_imported"`
 	FullHashesStripped         int64                 `json:"full_hashes_stripped"`
@@ -147,6 +148,14 @@ func (c *Catalog) ImportCatalog(ctx context.Context, sourcePath string, options 
 			digest, err := importSnapshotDigest(ctx, sourceTx, snapshot)
 			if err != nil {
 				return result, fmt.Errorf("validate source snapshot %d: %w", snapshot.ID, err)
+			}
+			var pruned int
+			if err := targetTx.QueryRowContext(ctx, `SELECT COUNT(*) FROM pruned_imports WHERE digest=?`, digest).Scan(&pruned); err != nil {
+				return result, fmt.Errorf("check pruned imports: %w", err)
+			}
+			if pruned > 0 {
+				result.SnapshotsPreviouslyPruned++
+				continue
 			}
 			var importedSnapshotID int64
 			var importedTrust int64

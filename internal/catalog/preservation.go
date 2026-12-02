@@ -223,7 +223,22 @@ var preservationSchemaStatements = []string{
 	`CREATE TABLE IF NOT EXISTS fixity_folds (
 			drive_id TEXT PRIMARY KEY REFERENCES drives(id) ON DELETE CASCADE,
 			snapshot_id INTEGER NOT NULL,
-			updated_at INTEGER NOT NULL
+			updated_at INTEGER NOT NULL,
+			completed_at INTEGER NOT NULL DEFAULT 0
+		)`,
+	// Snapshots the fold left out because they completed before the newest
+	// folded one (an older catalog imported late); prune keeps them.
+	`CREATE TABLE IF NOT EXISTS fixity_skipped (
+			drive_id TEXT NOT NULL REFERENCES drives(id) ON DELETE CASCADE,
+			snapshot_id INTEGER NOT NULL,
+			PRIMARY KEY (drive_id, snapshot_id)
+		)`,
+	// Import digests of imported snapshots prune deleted: import-catalog
+	// skips them so a re-sync does not bring a pruned snapshot back.
+	`CREATE TABLE IF NOT EXISTS pruned_imports (
+			digest TEXT PRIMARY KEY,
+			drive_id TEXT NOT NULL REFERENCES drives(id) ON DELETE CASCADE,
+			pruned_at INTEGER NOT NULL
 		)`,
 }
 

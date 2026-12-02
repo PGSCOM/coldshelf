@@ -19,8 +19,11 @@ type LedgerFold struct {
 	FoldedThrough   int64  `json:"folded_through"`
 	// BlockedBy is a snapshot still scanning: it and every later snapshot wait
 	// until that scan completes or fails.
-	BlockedBy  int64 `json:"blocked_by,omitempty"`
-	LedgerRows int64 `json:"ledger_rows"`
+	BlockedBy int64 `json:"blocked_by,omitempty"`
+	// OutOfOrder lists snapshots left out of the ledger because they
+	// completed before the newest folded snapshot of the drive.
+	OutOfOrder []int64 `json:"out_of_order,omitempty"`
+	LedgerRows int64   `json:"ledger_rows"`
 }
 
 // LedgerRun is one run of identical content at a path: the same hash, size
@@ -72,18 +75,45 @@ func (c *Catalog) BuildLedger(ctx context.Context, driveID string) (LedgerFold, 
 		out.FoldedThrough, out.BlockedBy = folded, horizon
 		var next, completed int64
 		err = c.db.QueryRowContext(ctx, `SELECT id, COALESCE(completed_at, started_at) FROM snapshots
-			WHERE drive_id=? AND status='complete' AND id>? AND (?=0 OR id<?) ORDER BY id LIMIT 1`,
-			drive.ID, folded, horizon, horizon).Scan(&next, &completed)
+			WHERE drive_id=?1 AND status='complete' AND id>?2 AND (?3=0 OR id<?3)
+			AND id NOT IN (SELECT snapshot_id FROM fixity_skipped WHERE drive_id=?1) ORDER BY id LIMIT 1`,
+			drive.ID, folded, horizon).Scan(&next, &completed)
 		if errors.Is(err, sql.ErrNoRows) {
 			break
 		}
 		if err != nil {
 			return out, fmt.Errorf("find snapshot to fold: %w", err)
 		}
+		var newest int64
+		if err := c.db.QueryRowContext(ctx, `SELECT COALESCE((SELECT completed_at FROM fixity_folds WHERE drive_id=?), 0)`, drive.ID).Scan(&newest); err != nil {
+			return out, fmt.Errorf("read ledger state: %w", err)
+		}
+		if completed < newest {
+			// Folding it would make older content the newest run (a false revert).
+			if _, err := c.db.ExecContext(ctx, `INSERT OR IGNORE INTO fixity_skipped(drive_id, snapshot_id) VALUES(?,?)`, drive.ID, next); err != nil {
+				return out, fmt.Errorf("record out-of-order snapshot: %w", err)
+			}
+			continue
+		}
 		if err := c.foldSnapshot(ctx, drive.ID, folded, next, completed); err != nil {
 			return out, err
 		}
 		out.SnapshotsFolded++
+	}
+	rows, err := c.db.QueryContext(ctx, `SELECT snapshot_id FROM fixity_skipped WHERE drive_id=? ORDER BY snapshot_id`, drive.ID)
+	if err != nil {
+		return out, fmt.Errorf("read out-of-order snapshots: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return out, err
+		}
+		out.OutOfOrder = append(out.OutOfOrder, id)
+	}
+	if err := rows.Close(); err != nil {
+		return out, err
 	}
 	err = c.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM fixity_ledger WHERE drive_id=?`, drive.ID).Scan(&out.LedgerRows)
 	return out, err
@@ -109,9 +139,10 @@ func (c *Catalog) foldSnapshot(ctx context.Context, driveID string, prev, next, 
 			}
 			if !high.Valid {
 				done = true
-				_, err := tx.ExecContext(ctx, `INSERT INTO fixity_folds(drive_id, snapshot_id, updated_at) VALUES(?,?,?)
-					ON CONFLICT(drive_id) DO UPDATE SET snapshot_id=excluded.snapshot_id, updated_at=excluded.updated_at`,
-					driveID, next, time.Now().Unix())
+				_, err := tx.ExecContext(ctx, `INSERT INTO fixity_folds(drive_id, snapshot_id, updated_at, completed_at) VALUES(?,?,?,?)
+					ON CONFLICT(drive_id) DO UPDATE SET snapshot_id=excluded.snapshot_id, updated_at=excluded.updated_at,
+					completed_at=MAX(completed_at, excluded.completed_at)`,
+					driveID, next, time.Now().Unix(), completed)
 				if err != nil {
 					return fmt.Errorf("record ledger fold: %w", err)
 				}
@@ -185,7 +216,8 @@ func (c *Catalog) History(ctx context.Context, driveID, path string) ([]LedgerRu
 	rows, err = c.db.QueryContext(ctx, `SELECT s.id, COALESCE(s.completed_at, s.started_at), e.hash IS NOT NULL,
 		COALESCE(e.hash, ''), COALESCE(e.size, 0), COALESCE(e.modified_at, 0)
 		FROM snapshots s LEFT JOIN entries e ON e.snapshot_id=s.id AND e.path=? AND e.kind='file'
-		WHERE s.drive_id=? AND s.status='complete' AND s.id>? ORDER BY s.id`, path, driveID, folded)
+		WHERE s.drive_id=?2 AND s.status='complete' AND s.id>?3
+		AND s.id NOT IN (SELECT snapshot_id FROM fixity_skipped WHERE drive_id=?2) ORDER BY s.id`, path, driveID, folded)
 	if err != nil {
 		return nil, fmt.Errorf("read unfolded snapshots: %w", err)
 	}

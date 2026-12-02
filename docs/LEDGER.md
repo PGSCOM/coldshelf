@@ -33,6 +33,11 @@ means the path was absent (or not a file) in the snapshots between them.
 - A fold commits in batches of 5000 entries and is idempotent. An
   interrupted build (Ctrl-C, a crash) continues where it stopped, and
   running it twice changes nothing.
+- A snapshot that completed *before* the newest folded one (an older catalog
+  imported late gets the highest id) is not folded: appending it would
+  make old content the newest run and show a false revert. The build skips
+  it, reports it (`out_of_order` in `--json`) and prune keeps it. `history`
+  after a build does not show it.
 - The ledger survives prune: it stores each run's first and last snapshot id
   and their scan times, and those ids stay meaningful after the snapshots are
   deleted.
@@ -76,8 +81,9 @@ entries of their own failed attempts. Each snapshot is checked again in the
 transaction that starts its deletion, so a verify started meanwhile keeps it.
 
 Deleting a snapshot also drops rows that belong only to it: its scan errors,
-its completed scan run, and its `import-catalog` record (importing the same
-source catalog again would then add that snapshot back). Projects refer to
+its completed scan run, and its `import-catalog` record. The record's
+digest moves to a tombstone, so importing the same source catalog again
+skips that snapshot and reports it as previously pruned. Projects refer to
 drives and folders, not snapshots, and are not affected.
 
 A snapshot's entries are deleted in batches. The snapshot is first marked

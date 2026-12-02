@@ -67,6 +67,9 @@ func ledgerCommand(args []string, stdout, stderr io.Writer) error {
 	for _, fold := range folds {
 		fmt.Fprintf(stdout, "%s: folded %d snapshot(s), through snapshot %d; %d ledger rows\n",
 			fold.DriveName, fold.SnapshotsFolded, fold.FoldedThrough, fold.LedgerRows)
+		if len(fold.OutOfOrder) > 0 {
+			fmt.Fprintf(stdout, "  snapshot(s) %v completed before the newest folded one and are not in the ledger\n", fold.OutOfOrder)
+		}
 		if fold.BlockedBy != 0 {
 			fmt.Fprintf(stdout, "  snapshot %d is still scanning; later snapshots are folded once it completes or fails\n", fold.BlockedBy)
 		}
