@@ -13,8 +13,7 @@ import (
 	"github.com/CAOShurong/coldshelf/internal/server"
 )
 
-// cancelOnWrite cancels the request context on the first body write, so the
-// streaming export fails after bytes went out.
+// cancelOnWrite simulates a client disconnect on the first body write.
 type cancelOnWrite struct {
 	*httptest.ResponseRecorder
 	cancel context.CancelFunc
@@ -22,7 +21,11 @@ type cancelOnWrite struct {
 
 func (c cancelOnWrite) Write(p []byte) (int, error) {
 	c.cancel()
-	return c.ResponseRecorder.Write(p)
+	n, err := c.ResponseRecorder.Write(p)
+	if err != nil {
+		return n, err
+	}
+	return n, context.Canceled
 }
 
 func TestExportAbortsConnectionOnMidStreamError(t *testing.T) {

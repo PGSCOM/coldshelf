@@ -126,7 +126,15 @@ func sourceState(t *testing.T, root string) map[string]string {
 // 2, like a drive mounted next to the destination disk.
 func (f *fixture) options() Options {
 	return Options{Mount: f.root, Dest: f.dest, Identify: noIdentity, deviceOf: func(path string) (uint64, error) {
-		if within(path, f.root) {
+		pathInfo, err := os.Stat(path)
+		if err != nil {
+			return 0, err
+		}
+		rootInfo, err := os.Stat(f.root)
+		if err != nil {
+			return 0, err
+		}
+		if os.SameFile(pathInfo, rootInfo) {
 			return 1, nil
 		}
 		return 2, nil
