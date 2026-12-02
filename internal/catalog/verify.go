@@ -43,6 +43,8 @@ type VerifyRun struct {
 	MountPath  string `json:"mount_path"`
 	Status     string `json:"status"`
 	LastPath   string `json:"last_path"`
+	// ReadOrder is "path" (BINARY path order) or "tape" (LTFS position).
+	ReadOrder string `json:"read_order"`
 	VerifyCounts
 	StartedAt   time.Time `json:"started_at"`
 	UpdatedAt   time.Time `json:"updated_at"`
@@ -72,14 +74,15 @@ var ErrVerifyRunNotRunning = errors.New("verification run is no longer running")
 
 const verifyRunSelect = `SELECT id, drive_id, snapshot_id, mount_path, status, last_path,
 	files_ok, files_corrupt, files_modified, files_missing, files_unreadable, files_unhashed,
-	bytes_read, started_at, updated_at, COALESCE(completed_at, 0), failure FROM verify_runs`
+	bytes_read, started_at, updated_at, COALESCE(completed_at, 0), failure,
+	COALESCE((SELECT read_order FROM verify_run_orders o WHERE o.run_id=verify_runs.id), 'path') FROM verify_runs`
 
 func scanVerifyRun(row rowScanner) (VerifyRun, error) {
 	var run VerifyRun
 	var started, updated, completed int64
 	if err := row.Scan(&run.ID, &run.DriveID, &run.SnapshotID, &run.MountPath, &run.Status, &run.LastPath,
 		&run.FilesOK, &run.FilesCorrupt, &run.FilesModified, &run.FilesMissing, &run.FilesUnreadable,
-		&run.FilesUnhashed, &run.BytesRead, &started, &updated, &completed, &run.Failure); err != nil {
+		&run.FilesUnhashed, &run.BytesRead, &started, &updated, &completed, &run.Failure, &run.ReadOrder); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return VerifyRun{}, errVerifyRunNotFound
 		}
@@ -131,6 +134,12 @@ func busyError(err error) error {
 // heartbeat; running runs without one are abandoned and marked interrupted
 // first, so only one run per drive is ever "the" running one.
 func (c *Catalog) StartVerifyRun(ctx context.Context, driveID string, snapshotID int64, mountPath string) (VerifyRun, error) {
+	return c.StartVerifyRunInOrder(ctx, driveID, snapshotID, mountPath, "path")
+}
+
+// StartVerifyRunInOrder is StartVerifyRun with a read order: "path" or
+// "tape". The order is stored with the run, so a resume reads in it too.
+func (c *Catalog) StartVerifyRunInOrder(ctx context.Context, driveID string, snapshotID int64, mountPath, readOrder string) (VerifyRun, error) {
 	var id int64
 	err := c.inTx(ctx, "verification start", func(ctx context.Context, tx *sql.Tx) error {
 		now := time.Now().Unix()
@@ -173,8 +182,10 @@ func (c *Catalog) StartVerifyRun(ctx context.Context, driveID string, snapshotID
 		if err != nil {
 			return fmt.Errorf("create verification: %w", err)
 		}
-		id, err = inserted.LastInsertId()
-		return err
+		if id, err = inserted.LastInsertId(); err != nil {
+			return err
+		}
+		return saveReadOrder(ctx, tx, "verify_run_orders", id, readOrder)
 	})
 	if err != nil {
 		return VerifyRun{}, busyError(err)

@@ -148,8 +148,8 @@ Usage:
   coldshelf serve [--db PATH] [--listen 127.0.0.1:4877] [--open]
   coldshelf scan PATH [--name NAME] [--drive ID] [--hash none|quick|full] [--exclude GLOB]... [--max-rate RATE] [--force-identity] [--json]
   coldshelf scan PATH --drive ID --resume [same --hash and --exclude as the interrupted scan]
-  coldshelf verify DRIVE --path MOUNT [--resume] [--max-rate RATE] [--allow-unhashed] [--force-identity] [--json]
-  coldshelf restore DRIVE --path MOUNT --dest DIR [--prefix P]... [--files-from FILE] [--resume] [--allow-unhashed] [--max-rate RATE] [--force-identity] [--json]
+  coldshelf verify DRIVE --path MOUNT [--resume] [--order path|tape] [--max-rate RATE] [--allow-unhashed] [--force-identity] [--json]
+  coldshelf restore DRIVE --path MOUNT --dest DIR [--prefix P]... [--files-from FILE] [--resume] [--order path|tape] [--allow-unhashed] [--max-rate RATE] [--force-identity] [--json]
   coldshelf restore --project NAME --drive DRIVE --path MOUNT --dest DIR [--resume] [...same flags]
   coldshelf migrate copy OLD --path OLD_MOUNT --dest NEW_MOUNT[/DIR] [--resume] [--max-rate RATE] [--force-identity] [--json]
   coldshelf migrate check OLD NEW [--any-path] [--limit N] [--json]
@@ -391,6 +391,7 @@ func verifyCommand(args []string, stdout, stderr io.Writer) error {
 	dbPath := flags.String("db", defaults, "catalog database path")
 	mount := flags.String("path", "", "directory where the drive is mounted (mount it read-only)")
 	resume := flags.Bool("resume", false, "continue the drive's latest verification if it was interrupted")
+	order := flags.String("order", "", "read order: path (default) or tape, by LTFS position for LTO tapes (see docs/TAPE.md)")
 	allowUnhashed := flags.Bool("allow-unhashed", false, "exit 0 even if some files have no full hash and could not be verified")
 	forceIdentity := flags.Bool("force-identity", false, "verify even if the mount's physical identity says it is another drive")
 	jsonOutput := flags.Bool("json", false, "print machine-readable JSON")
@@ -399,7 +400,7 @@ func verifyCommand(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 	if flags.NArg() != 1 || strings.TrimSpace(*mount) == "" {
-		return errors.New("usage: coldshelf verify DRIVE --path MOUNT [--resume] [--max-rate RATE] [--allow-unhashed] [--force-identity] [--json]")
+		return errors.New("usage: coldshelf verify DRIVE --path MOUNT [--resume] [--order path|tape] [--max-rate RATE] [--allow-unhashed] [--force-identity] [--json]")
 	}
 	c, err := catalog.Open(*dbPath)
 	if err != nil {
@@ -415,7 +416,7 @@ func verifyCommand(args []string, stdout, stderr io.Writer) error {
 	started := time.Now()
 	var reported time.Time
 	var last verify.Progress
-	run, runErr := verify.Run(ctx, c, drive.ID, verify.Options{Mount: *mount, Resume: *resume, MaxRate: *maxRate,
+	run, runErr := verify.Run(ctx, c, drive.ID, verify.Options{Mount: *mount, Resume: *resume, Order: *order, MaxRate: *maxRate,
 		ForceIdentity: *forceIdentity, Identify: identifyWarning(stderr), OnProgress: func(progress verify.Progress) {
 			last = progress
 			if !*jsonOutput && time.Since(reported) >= 250*time.Millisecond {

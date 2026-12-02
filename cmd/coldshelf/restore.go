@@ -19,8 +19,8 @@ import (
 	"github.com/CAOShurong/coldshelf/internal/server"
 )
 
-const restoreUsage = "usage: coldshelf restore DRIVE --path MOUNT --dest DIR [--prefix P]... [--files-from FILE] [--resume] [--allow-unhashed] [--max-rate RATE] [--force-identity] [--json]\n" +
-	"       coldshelf restore --project NAME --drive DRIVE --path MOUNT --dest DIR [--resume] [--allow-unhashed] [--max-rate RATE] [--force-identity] [--json]"
+const restoreUsage = "usage: coldshelf restore DRIVE --path MOUNT --dest DIR [--prefix P]... [--files-from FILE] [--resume] [--order path|tape] [--allow-unhashed] [--max-rate RATE] [--force-identity] [--json]\n" +
+	"       coldshelf restore --project NAME --drive DRIVE --path MOUNT --dest DIR [--resume] [--order path|tape] [--allow-unhashed] [--max-rate RATE] [--force-identity] [--json]"
 
 type restoreOptions struct {
 	dbPath        string
@@ -31,6 +31,7 @@ type restoreOptions struct {
 	prefixes      []string
 	filesFrom     string
 	resume        bool
+	order         string
 	allowUnhashed bool
 	forceIdentity bool
 	maxRate       int64
@@ -50,6 +51,7 @@ func parseRestoreOptions(args []string, stderr io.Writer) (restoreOptions, error
 	driveFlag := flags.String("drive", "", "with --project, the drive to restore from")
 	filesFrom := flags.String("files-from", "", "restore the files and directories listed in FILE, one per line")
 	resume := flags.Bool("resume", false, "continue the drive's latest restore if it was interrupted")
+	order := flags.String("order", "", "read order: path (default) or tape, by LTFS position for LTO tapes (see docs/TAPE.md)")
 	allowUnhashed := flags.Bool("allow-unhashed", false, "also copy files without a full SHA-256, reported as unverified")
 	forceIdentity := flags.Bool("force-identity", false, "restore even if the mount's physical identity says it is another drive")
 	jsonOutput := flags.Bool("json", false, "print machine-readable JSON")
@@ -67,7 +69,7 @@ func parseRestoreOptions(args []string, stderr io.Writer) (restoreOptions, error
 		return restoreOptions{}, errors.New(restoreUsage)
 	}
 	return restoreOptions{dbPath: *dbPath, drive: drive, project: *project, mount: *mount, dest: *dest, prefixes: prefixes,
-		filesFrom: *filesFrom, resume: *resume, allowUnhashed: *allowUnhashed, forceIdentity: *forceIdentity,
+		filesFrom: *filesFrom, resume: *resume, order: *order, allowUnhashed: *allowUnhashed, forceIdentity: *forceIdentity,
 		maxRate: *maxRate, json: *jsonOutput}, nil
 }
 
@@ -139,7 +141,7 @@ func restoreCommand(args []string, stdout, stderr io.Writer) error {
 	var reported time.Time
 	var last restore.Progress
 	run, runErr := restore.Run(ctx, c, drive.ID, restore.Options{Mount: options.mount, Dest: options.dest, Prefixes: prefixes,
-		AllowUnhashed: options.allowUnhashed, Resume: options.resume, ForceIdentity: options.forceIdentity,
+		AllowUnhashed: options.allowUnhashed, Resume: options.resume, Order: options.order, ForceIdentity: options.forceIdentity,
 		Identify: identifyWarning(stderr), MaxRate: options.maxRate, OnProgress: func(progress restore.Progress) {
 			last = progress
 			if !options.json && time.Since(reported) >= 250*time.Millisecond {
