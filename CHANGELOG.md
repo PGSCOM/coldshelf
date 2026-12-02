@@ -45,6 +45,33 @@ All notable changes are documented here. ColdShelf follows semantic versioning a
   resumable. See [docs/RESTORE.md](docs/RESTORE.md).
 - Projects group folders across drives and report copies and integrity;
   `restore --project` restores one. See [docs/PROJECTS.md](docs/PROJECTS.md).
+- Scans commit in batches and are resumable: `coldshelf scan --resume`
+  continues an interrupted or killed scan, refuses changed options, and an
+  unfinished snapshot is invisible to every reader. Scan, verify and restore
+  of the same drive lock each other out. See [docs/SCANNING.md](docs/SCANNING.md).
+- `coldshelf migrate copy|check|retire` moves a drive's contents to a new
+  drive, proves every file arrived with the same SHA-256, and only then (with
+  `--yes`) marks the old drive retired. Nothing is deleted. See
+  [docs/MIGRATION.md](docs/MIGRATION.md).
+- `coldshelf auto` handles a drive plugged into an always-on box: identity,
+  connection event and verification when due, with JSON event hooks;
+  `contrib/pi/` ships a read-only udev/systemd setup. See
+  [docs/AUTOMATION.md](docs/AUTOMATION.md).
+- `coldshelf ledger build`, `history` and `prune`: a compact content history
+  per path, and snapshot retention that previews by default, keeps referenced
+  snapshots and writes a verified catalog backup before deleting. See
+  [docs/LEDGER.md](docs/LEDGER.md).
+- `scan --index-archives` lists ZIP and TAR members read-only;
+  `search --archives` and `coldshelf archive` find them. See
+  [docs/ARCHIVES.md](docs/ARCHIVES.md).
+- `verify` and `restore` accept `--order tape` to read LTFS tapes in on-tape
+  order, with safe resume. See [docs/TAPE.md](docs/TAPE.md).
+- `coldshelf scan-remote` catalogs an rclone remote with `rclone lsjson` only;
+  provider SHA-256 values count as copies only with `--trust-remote-hashes`.
+  See [docs/REMOTE.md](docs/REMOTE.md).
+- Opt-in authenticated LAN mode: `serve --lan` requires a token and TLS and
+  is read-only unless `--lan-allow-writes`. The default stays loopback-only.
+  See [docs/LAN.md](docs/LAN.md).
 
 ### Fixed
 
