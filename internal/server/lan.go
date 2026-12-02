@@ -39,6 +39,9 @@ const (
 	freeFailures    = 3               // typos before the backoff starts
 	maxBackoff      = 5 * time.Minute // longest wait between attempts
 	failureMemory   = time.Hour       // a quiet hour forgets an address
+	maxFailureKeys  = 4096            // hard cap on tracked clients
+	sweepEvery      = time.Minute     // expiry sweep interval
+	overflowKey     = "*"             // shared bucket once the tracker is full
 )
 
 // LANConfig turns on authenticated LAN mode.
@@ -55,9 +58,10 @@ type lanGate struct {
 	sessionKey  []byte
 	now         func() time.Time
 
-	mu       sync.Mutex
-	failures map[string]*authFailure
-	revoked  map[string]time.Time // session nonce -> expiry
+	mu        sync.Mutex
+	failures  map[string]*authFailure
+	lastSweep time.Time
+	revoked   map[string]time.Time // session nonce -> expiry
 }
 
 type authFailure struct {
@@ -348,12 +352,24 @@ func (g *lanGate) tokenMatches(token string) bool {
 	return subtle.ConstantTimeCompare(sum[:], g.tokenSum[:]) == 1
 }
 
+// failureKey groups clients: IPv4 by address, IPv6 by /64 (any address of an
+// on-link prefix is free for an attacker, so the prefix is the identity).
+func failureKey(ip string) string {
+	if a := net.ParseIP(ip); a != nil && a.To4() == nil {
+		return a.Mask(net.CIDRMask(64, 128)).String() + "/64"
+	}
+	return ip
+}
+
 func (g *lanGate) blocked(ip string) time.Duration {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if f := g.failures[ip]; f != nil {
-		if wait := f.until.Sub(g.now()); wait > 0 {
-			return wait
+	key := failureKey(ip)
+	for _, k := range [...]string{key, overflowKey} {
+		if f := g.failures[k]; f != nil {
+			if wait := f.until.Sub(g.now()); wait > 0 {
+				return wait
+			}
 		}
 	}
 	return 0
@@ -363,17 +379,27 @@ func (g *lanGate) fail(ip string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	now := g.now()
-	if len(g.failures) > 1024 {
+	if now.Sub(g.lastSweep) >= sweepEvery {
+		g.lastSweep = now
 		for key, f := range g.failures {
 			if now.Sub(f.last) > failureMemory {
 				delete(g.failures, key)
 			}
 		}
 	}
-	f := g.failures[ip]
+	key := failureKey(ip)
+	f := g.failures[key]
 	if f == nil || now.Sub(f.last) > failureMemory {
-		f = &authFailure{}
-		g.failures[ip] = f
+		if f == nil && len(g.failures) >= maxFailureKeys-1 { // -1 leaves room for overflowKey
+			// ponytail: full tracker pools new clients into one shared bucket
+			// (fails closed for strangers); per-client LRU if that ever bites.
+			key = overflowKey
+			f = g.failures[key]
+		}
+		if f == nil || now.Sub(f.last) > failureMemory {
+			f = &authFailure{}
+			g.failures[key] = f
+		}
 	}
 	f.count++
 	f.last = now
@@ -386,7 +412,7 @@ func (g *lanGate) fail(ip string) {
 func (g *lanGate) succeed(ip string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	delete(g.failures, ip)
+	delete(g.failures, failureKey(ip))
 }
 
 // --- session cookie: "<expiry unix>.<nonce hex>.<hmac hex>" ---

@@ -66,6 +66,10 @@ run and its results instead of the summary.
 1024; the minimum is `1Ki`). It leaves bandwidth for other work on the same
 disk or USB bus. `coldshelf scan --max-rate` limits hashing the same way.
 
+`--order tape` reads files in the order they sit on an LTFS tape instead of
+path order, so an LTO drive streams instead of seeking; see
+[TAPE.md](TAPE.md).
+
 ### From the web UI
 
 The drive view of `coldshelf serve` has a **Mounted at** field and a
@@ -87,10 +91,11 @@ The API behind it, loopback only like the rest:
 |---|---|
 | `POST /api/drives/{id}/verifications` with `{"mount_path": "/mnt/a", "resume": false, "max_rate": "50M", "force_identity": false}` | 202 and a job; 400 if refused (wrong mount, nothing to resume, no full hashes; `"identity_refused": true` when the physical identity refused it, which `force_identity` overrides); 409 if the drive is already being verified, a scan is running or the catalog is locked by another writer; 503 while the server shuts down |
 | `GET /api/jobs`, `GET /api/jobs/{id}` | Jobs of this server process; a verify job carries `run_id` and `verify` progress (`files`, `bytes`, `prior_files`, `prior_bytes`, `total_files`, `total_bytes`) |
-| `POST /api/jobs/{id}/cancel` | Stops a scan (it ends `failed` and never replaces the latest snapshot) or a verification (it ends `interrupted`) |
+| `POST /api/jobs/{id}/cancel` | Stops a scan or a verification: both end `interrupted` and can be resumed; a stopped scan never replaces the latest snapshot (see [SCANNING.md](SCANNING.md)) |
 
-The server runs one scan at a time and no verification while a scan runs: a
-scan holds the catalog's write lock until it finishes.
+The server runs one scan at a time and no verification while a scan runs, and
+no process verifies a drive that another process is scanning: one sequential
+reader per disk.
 
 | Outcome | Meaning | Recorded |
 |---|---|---|

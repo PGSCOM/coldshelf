@@ -43,6 +43,8 @@ type VerifyRun struct {
 	MountPath  string `json:"mount_path"`
 	Status     string `json:"status"`
 	LastPath   string `json:"last_path"`
+	// ReadOrder is "path" (BINARY path order) or "tape" (LTFS position).
+	ReadOrder string `json:"read_order"`
 	VerifyCounts
 	StartedAt   time.Time `json:"started_at"`
 	UpdatedAt   time.Time `json:"updated_at"`
@@ -72,14 +74,15 @@ var ErrVerifyRunNotRunning = errors.New("verification run is no longer running")
 
 const verifyRunSelect = `SELECT id, drive_id, snapshot_id, mount_path, status, last_path,
 	files_ok, files_corrupt, files_modified, files_missing, files_unreadable, files_unhashed,
-	bytes_read, started_at, updated_at, COALESCE(completed_at, 0), failure FROM verify_runs`
+	bytes_read, started_at, updated_at, COALESCE(completed_at, 0), failure,
+	COALESCE((SELECT read_order FROM verify_run_orders o WHERE o.run_id=verify_runs.id), 'path') FROM verify_runs`
 
 func scanVerifyRun(row rowScanner) (VerifyRun, error) {
 	var run VerifyRun
 	var started, updated, completed int64
 	if err := row.Scan(&run.ID, &run.DriveID, &run.SnapshotID, &run.MountPath, &run.Status, &run.LastPath,
 		&run.FilesOK, &run.FilesCorrupt, &run.FilesModified, &run.FilesMissing, &run.FilesUnreadable,
-		&run.FilesUnhashed, &run.BytesRead, &started, &updated, &completed, &run.Failure); err != nil {
+		&run.FilesUnhashed, &run.BytesRead, &started, &updated, &completed, &run.Failure, &run.ReadOrder); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return VerifyRun{}, errVerifyRunNotFound
 		}
@@ -131,6 +134,12 @@ func busyError(err error) error {
 // heartbeat; running runs without one are abandoned and marked interrupted
 // first, so only one run per drive is ever "the" running one.
 func (c *Catalog) StartVerifyRun(ctx context.Context, driveID string, snapshotID int64, mountPath string) (VerifyRun, error) {
+	return c.StartVerifyRunInOrder(ctx, driveID, snapshotID, mountPath, "path")
+}
+
+// StartVerifyRunInOrder is StartVerifyRun with a read order: "path" or
+// "tape". The order is stored with the run, so a resume reads in it too.
+func (c *Catalog) StartVerifyRunInOrder(ctx context.Context, driveID string, snapshotID int64, mountPath, readOrder string) (VerifyRun, error) {
 	var id int64
 	err := c.inTx(ctx, "verification start", func(ctx context.Context, tx *sql.Tx) error {
 		now := time.Now().Unix()
@@ -164,14 +173,19 @@ func (c *Catalog) StartVerifyRun(ctx context.Context, driveID string, snapshotID
 		if err := restoreHoldsDrive(ctx, tx, driveID, now); err != nil {
 			return err
 		}
+		if err := scanHoldsDrive(ctx, tx, driveID, now, ErrVerifyBusy); err != nil {
+			return err
+		}
 		inserted, err := tx.ExecContext(ctx, `INSERT INTO verify_runs
 			(drive_id, snapshot_id, mount_path, status, started_at, updated_at) VALUES(?,?,?,'running',?,?)`,
 			driveID, snapshotID, mountPath, now, now)
 		if err != nil {
 			return fmt.Errorf("create verification: %w", err)
 		}
-		id, err = inserted.LastInsertId()
-		return err
+		if id, err = inserted.LastInsertId(); err != nil {
+			return err
+		}
+		return saveReadOrder(ctx, tx, "verify_run_orders", id, readOrder)
 	})
 	if err != nil {
 		return VerifyRun{}, busyError(err)
@@ -213,27 +227,40 @@ func (c *Catalog) HasFullHashes(ctx context.Context, snapshotID int64) (bool, er
 // clears its stop reason and records the mount it now reads. A running run
 // with a recent heartbeat belongs to a live process: ErrVerifyBusy.
 func (c *Catalog) ResumeVerifyRun(ctx context.Context, id int64, mountPath string) error {
-	now := time.Now().Unix()
-	if run, err := c.GetVerifyRun(ctx, id); err != nil {
-		return err
-	} else if err := restoreHoldsDrive(ctx, c.db, run.DriveID, now); err != nil {
-		return err
-	}
-	oldest, newest := staleBounds(now)
-	result, err := c.db.ExecContext(ctx, `UPDATE verify_runs SET status='running', failure='', mount_path=?, updated_at=?
-		WHERE id=? AND (status='interrupted' OR (status='running' AND `+staleHeartbeat+`))
-		AND id=(SELECT MAX(id) FROM verify_runs AS newer WHERE newer.drive_id=verify_runs.drive_id)`,
-		mountPath, now, id, oldest, newest)
+	run, err := c.GetVerifyRun(ctx, id)
 	if err != nil {
-		return busyError(fmt.Errorf("resume verification: %w", err))
+		return err
 	}
-	if changed, err := result.RowsAffected(); err != nil || changed != 1 {
-		if run, err := c.GetVerifyRun(ctx, id); err == nil && run.Status == "running" {
-			return verifyBusyError(id, run.UpdatedAt.Unix(), now)
+	return c.inTx(ctx, "verification resume", func(ctx context.Context, tx *sql.Tx) error {
+		now := time.Now().Unix()
+		oldest, newest := staleBounds(now)
+		// Writing first takes the write lock, so the drive checks below
+		// cannot race with a scan or restore claiming the drive; the
+		// heartbeat touch is overwritten by the real update.
+		if _, err := tx.ExecContext(ctx, `UPDATE verify_runs SET updated_at=updated_at WHERE id=?`, id); err != nil {
+			return busyError(fmt.Errorf("resume verification: %w", err))
 		}
-		return fmt.Errorf("verification run %d can no longer be resumed", id)
-	}
-	return nil
+		if err := restoreHoldsDrive(ctx, tx, run.DriveID, now); err != nil {
+			return err
+		}
+		if err := scanHoldsDrive(ctx, tx, run.DriveID, now, ErrVerifyBusy); err != nil {
+			return err
+		}
+		result, err := tx.ExecContext(ctx, `UPDATE verify_runs SET status='running', failure='', mount_path=?, updated_at=?
+			WHERE id=? AND (status='interrupted' OR (status='running' AND `+staleHeartbeat+`))
+			AND id=(SELECT MAX(id) FROM verify_runs AS newer WHERE newer.drive_id=verify_runs.drive_id)`,
+			mountPath, now, id, oldest, newest)
+		if err != nil {
+			return busyError(fmt.Errorf("resume verification: %w", err))
+		}
+		if changed, err := result.RowsAffected(); err != nil || changed != 1 {
+			if run, err := c.GetVerifyRun(ctx, id); err == nil && run.Status == "running" {
+				return verifyBusyError(id, run.UpdatedAt.Unix(), now)
+			}
+			return fmt.Errorf("verification run %d can no longer be resumed", id)
+		}
+		return nil
+	})
 }
 
 // restoreHoldsDrive refuses (ErrVerifyBusy) while a live restore reads the

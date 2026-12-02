@@ -4,6 +4,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -225,6 +226,8 @@ func TestLANHostAndOrigin(t *testing.T) {
 		{"unknown host", func(r *http.Request) { r.Host = "evil.example" }, http.StatusForbidden},
 		{"unlisted IP", func(r *http.Request) { r.Host = "192.168.1.11:4877" }, http.StatusForbidden},
 		{"allowed origin", func(r *http.Request) { r.Header.Set("Origin", "https://nas.lan:4877") }, http.StatusOK},
+		{"origin on another port", func(r *http.Request) { r.Header.Set("Origin", "https://nas.lan:8443") }, http.StatusForbidden},
+		{"origin with another scheme", func(r *http.Request) { r.Header.Set("Origin", "http://nas.lan:4877") }, http.StatusForbidden},
 		{"foreign origin", func(r *http.Request) { r.Header.Set("Origin", "https://evil.example") }, http.StatusForbidden},
 	}
 	for _, tt := range tests {
@@ -362,5 +365,46 @@ func TestTokenFile(t *testing.T) {
 	}
 	if _, err := ReadTokenFile(path); err == nil || !strings.Contains(err.Error(), "chmod 600") {
 		t.Fatalf("group-readable token accepted: %v", err)
+	}
+}
+
+func TestLANFailureTrackerBounded(t *testing.T) {
+	t.Parallel()
+	f := newLANFixture(t, false)
+	wrong := strings.Repeat("f", 64)
+	from := func(addr string) *httptest.ResponseRecorder {
+		return f.do("GET", "/api/health", func(r *http.Request) { bearer(wrong)(r); r.RemoteAddr = addr })
+	}
+	// Addresses of one IPv6 /64 share a record.
+	for i := 0; i < 5; i++ {
+		from(fmt.Sprintf("[fd00:1:2:3::%x]:1", i+1))
+	}
+	if n := len(f.srv.lan.failures); n != 1 {
+		t.Fatalf("one /64 must be one record, got %d", n)
+	}
+	if r := from("[fd00:1:2:3:aaaa::9]:1"); r.Code != http.StatusTooManyRequests {
+		t.Fatalf("same /64 shares the backoff: %d", r.Code)
+	}
+	if r := from("[fd00:1:2:4::1]:1"); r.Code != http.StatusUnauthorized {
+		t.Fatalf("another /64 is independent: %d", r.Code)
+	}
+	// Many distinct clients never grow the map past the cap.
+	for i := 0; i < maxFailureKeys+500; i++ {
+		from(fmt.Sprintf("[fd00:%x::1]:1", i+0x100))
+	}
+	if n := len(f.srv.lan.failures); n > maxFailureKeys {
+		t.Fatalf("tracker grew to %d, cap %d", n, maxFailureKeys)
+	}
+	// Overflowed strangers share one backoff; an hour later everything expires.
+	for i := 0; i < freeFailures+1; i++ {
+		from("203.0.113.9:1")
+	}
+	if r := f.do("GET", "/api/health", func(r *http.Request) { bearer(testToken)(r); r.RemoteAddr = "203.0.113.77:1" }); r.Code != http.StatusTooManyRequests {
+		t.Fatalf("full tracker fails closed for new clients: %d", r.Code)
+	}
+	f.clock = f.clock.Add(failureMemory + time.Hour)
+	from("203.0.113.10:1")
+	if n := len(f.srv.lan.failures); n != 1 {
+		t.Fatalf("expired records not swept, %d left", n)
 	}
 }

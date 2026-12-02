@@ -275,6 +275,10 @@ func (s *Server) startScan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	job, err := s.jobs.Start(input)
+	if errors.Is(err, catalog.ErrScanBusy) || errors.Is(err, catalog.ErrCatalogBusy) {
+		writeError(w, http.StatusConflict, err)
+		return
+	}
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err)
 		return
@@ -405,7 +409,15 @@ func securityMiddleware(next http.Handler, allowed map[string]bool) http.Handler
 		}
 		if origin := r.Header.Get("Origin"); origin != "" {
 			parsed, err := url.Parse(origin)
-			if err != nil || !hostOK(parsed.Hostname()) {
+			scheme := "http"
+			if r.TLS != nil {
+				scheme = "https"
+			}
+			// LAN mode: scheme, host and port must all match the request, since
+			// another port of an allowed host is same-site and sends the cookie.
+			// Loopback mode keeps the host-only check.
+			sameOrigin := err == nil && (allowed == nil || parsed.Scheme == scheme && strings.EqualFold(parsed.Host, r.Host))
+			if !sameOrigin || !hostOK(parsed.Hostname()) {
 				writeError(w, http.StatusForbidden, errors.New("cross-origin requests are not allowed"))
 				return
 			}
