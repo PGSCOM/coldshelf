@@ -41,6 +41,23 @@ func TestAPIAndSecurityBoundary(t *testing.T) {
 		t.Fatalf("embedded UI response: %d location=%q", response.Code, response.Header().Get("Location"))
 	}
 
+	// UI assets are revalidated on every load, so an upgraded binary never
+	// pairs a new index.html with a cached app.js.
+	request = httptest.NewRequest(http.MethodGet, "http://localhost/app.js", nil)
+	response = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(response, request)
+	etag := response.Header().Get("ETag")
+	if response.Code != http.StatusOK || response.Header().Get("Cache-Control") != "no-cache" || etag == "" {
+		t.Fatalf("app.js response: %d %#v", response.Code, response.Header())
+	}
+	request = httptest.NewRequest(http.MethodGet, "http://localhost/app.js", nil)
+	request.Header.Set("If-None-Match", etag)
+	response = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(response, request)
+	if response.Code != http.StatusNotModified || response.Body.Len() != 0 {
+		t.Fatalf("revalidated app.js: %d, %d bytes", response.Code, response.Body.Len())
+	}
+
 	request = httptest.NewRequest(http.MethodGet, "http://attacker.test/api/health", nil)
 	response = httptest.NewRecorder()
 	srv.Handler().ServeHTTP(response, request)

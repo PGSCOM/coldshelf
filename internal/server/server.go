@@ -3,7 +3,9 @@ package server
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -419,9 +421,11 @@ func spaHandler(static fs.FS) http.Handler {
 		if contentType := mime.TypeByExtension(filepath.Ext(clean)); contentType != "" {
 			w.Header().Set("Content-Type", contentType)
 		}
-		if clean != "index.html" {
-			w.Header().Set("Cache-Control", "public, max-age=3600")
-		}
+		// Revalidate every load (a 304 when unchanged): after an upgrade the
+		// browser must never run a cached app.js against the new index.html.
+		sum := sha256.Sum256(data)
+		w.Header().Set("ETag", `"`+hex.EncodeToString(sum[:12])+`"`)
+		w.Header().Set("Cache-Control", "no-cache")
 		http.ServeContent(w, r, clean, time.Time{}, bytes.NewReader(data))
 	})
 }
