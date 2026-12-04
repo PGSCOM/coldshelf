@@ -3,36 +3,26 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="color-scheme" content="light" />
-    <meta name="theme-color" content="#172019" />
+    <meta name="color-scheme" content="light dark" />
     <meta name="robots" content="noindex" />
     <title>ColdShelf · {{.Title}}</title>
     <link rel="icon" href="/mark.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="/styles.css" />
   </head>
   <body class="login-page">
-    <div class="app-shell">
-      <aside class="sidebar login-side">
-        <div class="brand">
-          <span class="brand-mark" aria-hidden="true"><span></span></span>
-          <span><strong>ColdShelf</strong><small>{{.Tagline}}</small></span>
-        </div>
-        <div class="privacy-card">
-          <span class="privacy-dot" aria-hidden="true"></span>
-          <div><strong>{{.Mode}}</strong><small>{{.ModeNote}}</small></div>
-        </div>
-      </aside>
-
-      <main id="main" class="main-content login-main">
-        <form class="login-card" method="post" action="/login">
-          <h1>{{.Heading}}</h1>
-          <p class="login-copy">{{.CopyBefore}} <code>--token-file</code> {{.CopyAfter}}</p>
-          <label for="token">{{.Label}}</label>
-          <input id="token" name="token" type="password" autocomplete="current-password" spellcheck="false" required autofocus />
-          {{if .Error}}<p class="login-error" role="alert">{{.Error}}</p>{{end}}
-          <button type="submit" class="button primary">{{.Button}}</button>
-        </form>
-      </main>
-    </div>
+    <header class="top">
+      <span class="brand">ColdShelf</span>
+      <span class="access"><strong>{{.Mode}}</strong> {{.ModeNote}}</span>
+    </header>
+    <main id="main" class="login-main">
+      <form class="login-card" method="post" action="/login">
+        <h1>{{.Heading}}</h1>
+        <p class="login-copy">{{.CopyBefore}} <code>--token-file</code> {{.CopyAfter}}</p>
+        <label for="token">{{.Label}}</label>
+        <input id="token" name="token" type="password" autocomplete="current-password" spellcheck="false" required autofocus />
+        {{if .Error}}<p class="login-error" role="alert">{{.Error}}</p>{{end}}
+        <button type="submit" class="button primary">{{.Button}}</button>
+      </form>
+    </main>
   </body>
 </html>

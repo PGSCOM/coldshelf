@@ -9,6 +9,9 @@ const state = {
   verifyJob: null,
   verifyTimer: null,
   verifyFormDrive: null,
+  capacity: {},
+  mix: {},
+  due: {},
 };
 
 const $ = (selector) => document.querySelector(selector);
@@ -85,12 +88,6 @@ function escapeHTML(value = "") {
   return String(value ?? "").replace(/[&<>"']/g, (char) => htmlEscapes[char]);
 }
 
-function fileIcon(kind, extension = "") {
-  if (kind === "directory") return "▰";
-  const known = { jpg: "◉", jpeg: "◉", png: "◉", gif: "◉", mp4: "▶", mov: "▶", mkv: "▶", pdf: "P", zip: "Z", txt: "T", md: "M" };
-  return known[extension] || "·";
-}
-
 function showToast(message) {
   const toast = $("#toast");
   toast.textContent = message;
@@ -123,11 +120,80 @@ async function copyPath(path, pathNode) {
   }
 }
 
+// File types: every extension falls in one of six groups, each with a fixed
+// colour (styles.css --c-*). Extensions outside the lists count as Other.
+const categories = [
+  { key: "video", name: "Video", ext: "mp4 mov mkv avi m4v mts m2ts webm mxf wmv mpg mpeg 3gp braw r3d vob" },
+  { key: "image", name: "Images", ext: "jpg jpeg png gif tif tiff heic heif webp bmp raw arw cr2 cr3 nef dng orf rw2 raf psd svg" },
+  { key: "audio", name: "Audio", ext: "wav mp3 flac aac m4a ogg aiff aif opus wma mid" },
+  { key: "data", name: "Data", ext: "csv json xml sql db sqlite parquet xlsx xls ods zip tar gz tgz 7z rar iso dmg bak img" },
+  { key: "docs", name: "Documents", ext: "pdf doc docx odt rtf txt md pages ppt pptx odp key epub" },
+  { key: "other", name: "Other", ext: "" },
+].map((item) => ({ ...item, ext: item.ext.split(" ").filter(Boolean) }));
+const categoryOf = Object.fromEntries(categories.flatMap((item) => item.ext.map((ext) => [ext, item.key])));
+
+function fileCategory(extension = "") {
+  return categoryOf[String(extension).toLowerCase()] || "other";
+}
+
+// categoryTotals folds extension stats into the six groups; whatever the
+// stats left out (they are capped) is added to Other so the sum is total.
+function categoryTotals(items, totalBytes = 0, totalFiles = 0) {
+  const sums = Object.fromEntries(categories.map((item) => [item.key, { bytes: 0, files: 0, exts: [] }]));
+  items.forEach((item) => {
+    const sum = sums[fileCategory(item.extension)];
+    sum.bytes += item.bytes;
+    sum.files += item.count;
+    if (item.extension) sum.exts.push(item.extension.toLowerCase());
+  });
+  const [bytes, files] = items.reduce(([b, f], item) => [b + item.bytes, f + item.count], [0, 0]);
+  sums.other.bytes += Math.max(0, totalBytes - bytes);
+  sums.other.files += Math.max(0, totalFiles - files);
+  return sums;
+}
+
+function categoryDot(extension, kind = "file") {
+  if (kind === "directory") return `<svg class="icon" aria-hidden="true"><use href="#i-dir"/></svg>`;
+  const key = fileCategory(extension);
+  return `<i class="dot" style="background:var(--c-${key})" title="${escapeHTML(t(categories.find((item) => item.key === key).name))}"></i>`;
+}
+
+function sharePercent(part, whole) {
+  if (!whole || !part) return "0 %";
+  const value = (part / whole) * 100;
+  return `${value < 0.1 ? "<0.1" : value.toFixed(value < 10 ? 1 : 0)} %`;
+}
+
+// capacityView splits a drive into its file types, space outside the catalog
+// and free space. Without a recorded capacity it shows only the catalog.
+function capacityView(drive, sums, capacity) {
+  const cataloged = categories.reduce((total, item) => total + sums[item.key].bytes, 0);
+  const segments = categories.filter((item) => sums[item.key].bytes > 0)
+    .map((item) => ({ key: item.key, label: t(item.name), bytes: sums[item.key].bytes }));
+  if (!capacity) return { segments, total: cataloged, percent: null };
+  const used = capacity.total_bytes - capacity.free_bytes;
+  const outside = Math.max(0, used - cataloged);
+  if (outside > 0) segments.push({ key: "rest", label: t("Not in the catalog"), bytes: outside });
+  segments.push({ key: "free", label: t("Free"), bytes: capacity.free_bytes });
+  return { segments, total: Math.max(capacity.total_bytes, cataloged), percent: Math.round((used / capacity.total_bytes) * 100), used, free: capacity.free_bytes, size: capacity.total_bytes };
+}
+
+function capacityBarHTML(view) {
+  const describe = (segment) => `${segment.label} ${formatBytes(segment.bytes)}`;
+  return `<span class="cap" role="img" aria-label="${escapeHTML(view.segments.map(describe).join(", "))}">${view.segments.map((segment) => `<i class="${segment.key === "free" ? "free" : ""}" style="flex-grow:${segment.bytes / (view.total || 1)};background:${segment.key === "free" ? "" : segment.key === "rest" ? "var(--rule)" : `var(--c-${segment.key})`}" data-tip="${escapeHTML(describe(segment))}"></i>`).join("")}</span>`;
+}
+
+function capacityText(view) {
+  if (view.percent === null) return t("{bytes} cataloged · size unknown until the next scan or verify", { bytes: formatBytes(view.total) });
+  return t("{used} of {size} · {free} free", { used: `<b>${formatBytes(view.used)}</b>`, size: formatBytes(view.size), free: formatBytes(view.free) });
+}
+
 function showView(name) {
   $$(".view").forEach((view) => view.classList.toggle("active", view.id === `view-${name}`));
-  const section = name === "project" ? "projects" : name;
+  const section = { project: "projects", drive: "dashboard", search: "dashboard" }[name] || name;
   $$(".nav-item").forEach((button) => button.classList.toggle("active", button.dataset.view === section));
-  if (name === "search") setTimeout(() => $("#search-stage-input").focus(), 60);
+  if (name === "dashboard" && $("#global-search").value) { $("#global-search").value = ""; }
+  if (name === "stats") loadStatistics();
   if (name === "duplicates") loadDuplicates();
   if (name === "projects") loadProjects();
   history.replaceState(null, "", `#${name}`);
@@ -135,89 +201,99 @@ function showView(name) {
 
 async function loadLibrary() {
   try {
-    const [drives, stats, extensions] = await Promise.all([
-      api("/api/drives"), api("/api/stats"), api("/api/extensions"),
+    const [drives, stats, capacities, due] = await Promise.all([
+      api("/api/drives"), api("/api/stats"), api("/api/capacity"), api("/api/due?within=30").catch(() => ({ due: [] })),
     ]);
+    const mixes = await Promise.all(drives.map((drive) => api(`/api/extensions?drive=${encodeURIComponent(drive.id)}&limit=100`).catch(() => [])));
     state.drives = drives;
     state.stats = stats;
-    renderStats(stats);
+    state.capacity = Object.fromEntries(capacities.map((item) => [item.drive_id, item]));
+    state.mix = Object.fromEntries(drives.map((drive, index) => [drive.id, categoryTotals(mixes[index], drive.total_bytes, drive.file_count)]));
+    state.due = Object.fromEntries(due.due.map((item) => [item.drive.id, item]));
     renderDrives(drives);
-    renderDriveNav(drives);
-    renderExtensions(extensions);
+    renderFilters(drives);
     loadCare();
+    if ($("#view-stats").classList.contains("active")) loadStatistics();
   } catch (error) {
     showToast(t("Could not load catalog: {error}", { error: error.message }));
   }
 }
 
-function renderStats(stats) {
-  $("#metric-drives").textContent = formatCount(stats.drive_count);
-  $("#metric-files").textContent = formatCount(stats.file_count);
-  $("#metric-bytes").textContent = formatBytes(stats.total_bytes);
-  $("#metric-snapshots").textContent = formatCount(stats.snapshot_count);
-  $("#drive-count-badge").textContent = stats.drive_count;
+function driveState(drive) {
+  const due = state.due?.[drive.id];
+  if (!drive.latest_snapshot_id) return `<span class="warn"><svg class="icon" aria-hidden="true"><use href="#i-warn"/></svg>${t("Awaiting scan")}</span>`;
+  if (due && dueUrgent(due)) return `<span class="warn"><svg class="icon" aria-hidden="true"><use href="#i-warn"/></svg>${escapeHTML(dueText(due).split(" · ")[0])}</span>`;
+  return `<span><svg class="icon" aria-hidden="true"><use href="#i-ok"/></svg>${t("Verified")}</span>`;
 }
 
 function renderDrives(drives) {
   const grid = $("#drive-grid");
+  $("#library-summary").textContent = drives.length ? `${formatBytes(state.stats.total_bytes)} · ${plural(state.stats.file_count, "{n} file", "{n} files")}` : "";
   if (!drives.length) {
-    grid.innerHTML = `<div class="empty-card"><h3>${t("Your shelf is empty.")}</h3><p>${t("Connect one external drive, scan it once, then unplug it. ColdShelf keeps the searchable map—not your files.")}</p><button class="button primary" data-open-scan>${t("Scan your first drive")}</button></div>`;
+    grid.innerHTML = `<li class="empty-card"><h3>${t("Your shelf is empty.")}</h3><p>${t("Plug in a drive, scan it once and unplug it. ColdShelf keeps the list of files, not the files.")}</p><button class="button primary" data-open-scan data-write>${t("Scan your first drive")}</button></li>`;
     grid.querySelector("[data-open-scan]").addEventListener("click", () => openScanDialog());
+    $("#drive-legend").innerHTML = "";
     return;
   }
-  const colors = ["#759db0", "#d36a47", "#9dbf35", "#8d7fb9"];
-  grid.innerHTML = drives.map((drive, index) => `
-    <article class="drive-card" data-drive-id="${escapeHTML(drive.id)}" tabindex="0" role="button" style="--card-color:${colors[index % colors.length]}">
-      <div class="drive-card-top"><span class="status-chip">${t(drive.latest_snapshot_id ? "Catalog ready" : "Awaiting scan")}</span><span class="drive-chip">${escapeHTML(drive.id.replace("drv_", "#"))}</span></div>
-      <h3>${escapeHTML(drive.name)}</h3>
-      <div class="location">${escapeHTML(drive.location || t("Location not recorded"))}</div>
-      <div class="drive-card-stats"><div><span>${t("Files")}</span><strong>${formatCount(drive.file_count)}</strong></div><div><span>${t("Size")}</span><strong>${formatBytes(drive.total_bytes)}</strong></div><div><span>${t("Scanned")}</span><strong>${formatDate(drive.last_scanned_at)}</strong></div></div>
-    </article>`).join("");
-  grid.querySelectorAll(".drive-card").forEach((card) => {
-    const open = () => openDrive(card.dataset.driveId);
-    card.addEventListener("click", open);
-    card.addEventListener("keydown", (event) => { if (event.key === "Enter" || event.key === " ") open(); });
-  });
+  grid.innerHTML = drives.map((drive) => {
+    const view = capacityView(drive, state.mix[drive.id], state.capacity[drive.id]);
+    const pct = view.percent === null ? `<span class="pct unknown" title="${escapeHTML(t("Size not recorded yet"))}">—</span>` : `<span class="pct${view.percent >= 90 ? " full" : ""}">${view.percent}<small>%</small></span>`;
+    return `<li><button type="button" class="drive" data-drive-id="${escapeHTML(drive.id)}">
+      <span class="who"><strong>${escapeHTML(drive.name)}</strong><small>${escapeHTML(drive.location || t("Location not recorded"))}</small></span>
+      <span class="fill">${capacityBarHTML(view)}<small>${capacityText(view)}</small></span>
+      <span class="state">${driveState(drive)}<small>${plural(drive.file_count, "{n} file", "{n} files")}</small></span>
+      ${pct}</button></li>`;
+  }).join("");
+  const keys = new Set(drives.flatMap((drive) => capacityView(drive, state.mix[drive.id], state.capacity[drive.id]).segments.map((segment) => segment.key)));
+  $("#drive-legend").innerHTML = [...categories.filter((item) => keys.has(item.key)).map((item) => `<li><i style="background:var(--c-${item.key})"></i>${t(item.name)}</li>`),
+    keys.has("rest") ? `<li><i style="background:var(--rule)"></i>${t("Not in the catalog")}</li>` : "",
+    keys.has("free") ? `<li><i class="free"></i>${t("Free")}</li>` : ""].join("");
+  grid.querySelectorAll("[data-drive-id]").forEach((button) => button.addEventListener("click", () => openDrive(button.dataset.driveId)));
 }
 
-function renderDriveNav(drives) {
-  const nav = $("#drive-nav");
-  nav.innerHTML = drives.map((drive) => `<button data-drive-id="${escapeHTML(drive.id)}"><span class="drive-dot"></span><span>${escapeHTML(drive.name)}</span></button>`).join("");
-  nav.querySelectorAll("button").forEach((button) => button.addEventListener("click", () => openDrive(button.dataset.driveId)));
+function renderFilters(drives) {
+  const select = $("#search-drive");
+  const chosen = select.value;
+  select.innerHTML = `<option value="">${t("All drives")}</option>${drives.map((drive) => `<option value="${escapeHTML(drive.id)}">${escapeHTML(drive.name)}</option>`).join("")}`;
+  select.value = drives.some((drive) => drive.id === chosen) ? chosen : "";
+  const type = $("#search-type");
+  if (type.options.length === 1) type.insertAdjacentHTML("beforeend", categories.map((item) => `<option value="${item.key}">${t(item.name)}</option>`).join(""));
 }
 
-function renderExtensions(items) {
-  const chart = $("#extension-chart");
-  if (!items.length) {
-    chart.innerHTML = `<div class="empty-card"><p>${t("File-type distribution appears after the first scan.")}</p></div>`;
-    return;
-  }
-  const max = Math.max(...items.map((item) => item.bytes), 1);
-  const colors = ["#172019", "#d36a47", "#759db0", "#9dbf35", "#8d7fb9"];
-  chart.innerHTML = items.map((item, index) => `<div class="extension-bar" title="${escapeHTML(item.extension)} · ${formatBytes(item.bytes)} · ${escapeHTML(plural(item.count, "{n} file", "{n} files"))}"><span style="height:${Math.max(4, item.bytes / max * 135)}px;--bar-color:${colors[index % colors.length]}"></span><small>${escapeHTML(item.extension)}</small></div>`).join("");
+// highlight marks the first match of query in text, escaping both.
+function highlight(text, query) {
+  const at = query ? text.toLowerCase().indexOf(query.toLowerCase()) : -1;
+  if (at < 0) return escapeHTML(text);
+  return `${escapeHTML(text.slice(0, at))}<mark>${escapeHTML(text.slice(at, at + query.length))}</mark>${escapeHTML(text.slice(at + query.length))}`;
 }
 
-async function runSearch(query) {
+let searchRequest = 0;
+async function runSearch() {
+  const query = $("#global-search").value.trim();
+  const drive = $("#search-drive").value;
+  const type = $("#search-type").value;
   const body = $("#search-results");
-  query = query.trim();
   if (!query) {
-    $("#search-summary").textContent = t("Start typing to search all latest snapshots.");
-    body.innerHTML = "";
+    if ($("#view-search").classList.contains("active")) showView("dashboard");
     return;
   }
+  if (!$("#view-search").classList.contains("active")) showView("search");
+  const request = ++searchRequest;
   try {
-    const hits = await api(`/api/search?q=${encodeURIComponent(query)}&limit=200`);
-    $("#search-summary").textContent = plural(hits.length, "{n} result for “{query}”", "{n} results for “{query}”", { query });
-    body.innerHTML = hits.length ? hits.map((hit, index) => `<tr>
-      <td><span class="file-name"><span class="file-icon">${fileIcon(hit.kind, hit.extension)}</span>${escapeHTML(hit.name)}</span></td>
-      <td><button class="text-button" data-result-drive="${escapeHTML(hit.drive_id)}">${escapeHTML(hit.drive_name)}</button></td>
-      <td class="path-cell"><span class="path-content"><span class="path-text" title="${escapeHTML(hit.path)}">${escapeHTML(hit.path)}</span><button type="button" class="copy-path-button" data-copy-path-index="${index}">${t("Copy")}</button></span></td>
-      <td>${hit.kind === "file" ? formatBytes(hit.size) : "—"}</td><td>${formatDate(hit.modified_at)}</td>
-    </tr>`).join("") : `<tr class="empty-row"><td colspan="5">${t("Nothing matched. Try fewer or shorter words.")}</td></tr>`;
-    body.querySelectorAll("[data-result-drive]").forEach((button) => button.addEventListener("click", () => openDrive(button.dataset.resultDrive)));
+    let hits = await api(`/api/search?q=${encodeURIComponent(query)}&drive=${encodeURIComponent(drive)}&limit=${type ? 1000 : 200}`);
+    if (request !== searchRequest) return;
+    if (type) hits = hits.filter((hit) => hit.kind === "file" && fileCategory(hit.extension) === type).slice(0, 200);
+    $("#search-summary").innerHTML = hits.length ? plural(hits.length, "{n} result for “{query}”", "{n} results for “{query}”", { n: `<b>${formatCount(hits.length)}</b>`, query: escapeHTML(query) })
+      : t("Nothing matched “{query}”. Try fewer or shorter words.", { query: escapeHTML(query) });
+    body.innerHTML = hits.map((hit, index) => `<tr>
+      <td><span class="file-name">${categoryDot(hit.extension, hit.kind)}<span>${highlight(hit.name, query)}</span></span></td>
+      <td><button class="text-button" data-result-drive="${escapeHTML(hit.drive_id)}" data-result-path="${escapeHTML(hit.path.split("/").slice(0, -1).join("/"))}">${escapeHTML(hit.drive_name)}</button>${hit.location ? `<span class="subtle"> · ${escapeHTML(hit.location)}</span>` : ""}
+        <span class="path-content"><span class="path-text" title="${escapeHTML(hit.path)}">${escapeHTML(hit.path)}</span><button type="button" class="copy-path-button" data-copy-path-index="${index}"><svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg>${t("Copy")}</button></span></td>
+      <td class="num">${hit.kind === "file" ? formatBytes(hit.size) : "—"}</td><td>${formatDate(hit.modified_at)}</td>
+    </tr>`).join("");
+    body.querySelectorAll("[data-result-drive]").forEach((button) => button.addEventListener("click", () => openDrive(button.dataset.resultDrive, button.dataset.resultPath)));
     body.querySelectorAll("[data-copy-path-index]").forEach((button) => {
-      const index = Number(button.dataset.copyPathIndex);
-      const hit = hits[index];
+      const hit = hits[Number(button.dataset.copyPathIndex)];
       const pathNode = button.closest(".path-content").querySelector(".path-text");
       button.setAttribute("aria-label", t("Copy path: {path}", { path: hit.path }));
       button.addEventListener("click", () => copyPath(hit.path, pathNode));
@@ -227,14 +303,141 @@ async function runSearch(query) {
   }
 }
 
+// Statistics: file types across every drive, space over time, and what
+// fills each drive.
+async function loadStatistics() {
+  const tiles = $("#type-tiles");
+  try {
+    const [items, stats] = await Promise.all([api("/api/extensions?limit=100"), api("/api/stats")]);
+    const sums = categoryTotals(items, stats.total_bytes, stats.file_count);
+    $("#stats-summary").textContent = `${formatBytes(stats.total_bytes)} · ${plural(stats.file_count, "{n} file", "{n} files")} · ${plural(stats.drive_count, "{n} drive", "{n} drives")}`;
+    const largest = Math.max(...categories.map((item) => sums[item.key].bytes), 1);
+    tiles.innerHTML = categories.map((item) => {
+      const sum = sums[item.key];
+      return `<article class="tile" style="--c:var(--c-${item.key})">
+        <span class="tile-head"><svg class="icon" aria-hidden="true"><use href="#i-${item.key}"/></svg><h3>${t(item.name)}</h3></span>
+        <span class="count">${plural(sum.files, "{n} file", "{n} files")}</span>
+        <span class="size">${formatBytes(sum.bytes)}</span>
+        <span class="share"><span class="track"><i style="width:${sum.bytes ? Math.max((sum.bytes / largest) * 100, 1.5) : 0}%"></i></span>${sharePercent(sum.bytes, stats.total_bytes)}</span>
+        <small class="exts">${sum.exts.length ? escapeHTML(sum.exts.slice(0, 8).map((ext) => `.${ext}`).join(" ")) : "&nbsp;"}</small></article>`;
+    }).join("");
+  } catch (error) {
+    tiles.innerHTML = `<div class="empty-card"><p>${escapeHTML(error.message)}</p></div>`;
+  }
+  loadSpaceChart();
+  $("#drive-mix").innerHTML = state.drives.length ? state.drives.map((drive) => {
+    const view = capacityView(drive, state.mix[drive.id], state.capacity[drive.id]);
+    return `<div><button type="button" class="text-button who" data-mix-drive="${escapeHTML(drive.id)}">${escapeHTML(drive.name)}</button>${capacityBarHTML(view)}<span class="num">${view.percent === null ? formatBytes(view.total) : t("{n} % full", { n: view.percent })}</span></div>`;
+  }).join("") : `<p class="subtle">${t("Scan a drive to see what fills it.")}</p>`;
+  $$("[data-mix-drive]").forEach((button) => button.addEventListener("click", () => openDrive(button.dataset.mixDrive)));
+}
+
+// bucketLabel turns an API bucket start (2026-12-04, 2026-12 or 2026)
+// into a short local label.
+function bucketLabel(start) {
+  const [year, month, day] = start.split("-").map(Number);
+  if (day) return new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short" }).format(new Date(year, month - 1, day));
+  if (month) return new Intl.DateTimeFormat(undefined, { month: "short", year: "2-digit" }).format(new Date(year, month - 1, 1));
+  return String(year);
+}
+
+let spaceRequest = 0;
+async function loadSpaceChart() {
+  const target = $("#space-chart");
+  const period = $("#space-period").value;
+  const request = ++spaceRequest;
+  try {
+    const buckets = await api(`/api/space-over-time?period=${encodeURIComponent(period)}`);
+    if (request !== spaceRequest) return;
+    drawSpaceChart(target, buckets, $("#space-period").selectedOptions[0].textContent);
+  } catch (error) {
+    target.innerHTML = `<div class="empty-card"><p>${escapeHTML(error.message)}</p></div>`;
+  }
+}
+
+function drawSpaceChart(target, buckets, title) {
+  if (!buckets.some((bucket) => bucket.files)) {
+    target.innerHTML = `<div class="empty-card"><p>${t("No file was modified in this period.")}</p></div>`;
+    return;
+  }
+  const w = 1200, h = 260, px = 64, top = 18, bottom = 34, plot = h - top - bottom;
+  const max = Math.max(...buckets.map((bucket) => bucket.bytes), 1);
+  const step = (w - 2 * px) / Math.max(buckets.length - 1, 1);
+  const points = buckets.map((bucket, index) => [px + index * step, top + (1 - bucket.bytes / max) * plot]);
+  let line = `M${points[0]}`;
+  for (let i = 1; i < points.length; i += 1) {
+    const [x0, y0] = points[i - 1], [x1, y1] = points[i], mid = (x0 + x1) / 2;
+    line += ` C${mid},${y0} ${mid},${y1} ${x1},${y1}`;
+  }
+  const every = Math.ceil(buckets.length / 10);
+  const grid = [0, 0.5, 1].map((f) => `<line class="grid" x1="${px}" x2="${w - px}" y1="${top + f * plot}" y2="${top + f * plot}"/><text class="lab" x="${px - 10}" y="${top + f * plot + 4}" text-anchor="end">${f === 1 ? "0" : escapeHTML(formatBytes(max * (1 - f)))}</text>`).join("");
+  const labels = points.map(([x], i) => (i % every === 0 && (buckets.length - 1 - i >= every / 2 || i === buckets.length - 1)) || i === buckets.length - 1 ? `<text class="lab" x="${x}" y="${h - 10}" text-anchor="middle">${escapeHTML(bucketLabel(buckets[i].start))}</text>` : "").join("");
+  target.innerHTML = `<svg viewBox="0 0 ${w} ${h}" role="img" aria-label="${escapeHTML(t("Space added, {period}", { period: title }))}">${grid}
+    <path class="area" d="${line} L${points.at(-1)[0]},${h - bottom} L${points[0][0]},${h - bottom} Z"/><path class="line" d="${line}"/>
+    <g class="hover"><line class="cross" y1="${top}" y2="${h - bottom}"/><circle class="marker" r="5"/></g>${labels}
+    <rect class="hit" x="0" y="0" width="${w}" height="${h}"/></svg>`;
+  const svg = target.firstElementChild;
+  const cross = svg.querySelector(".cross");
+  const marker = svg.querySelector(".marker");
+  const tip = $("#tip");
+  svg.addEventListener("pointermove", (event) => {
+    const box = svg.getBoundingClientRect();
+    const x = ((event.clientX - box.left) / box.width) * w;
+    const i = Math.max(0, Math.min(buckets.length - 1, Math.round((x - px) / step)));
+    cross.setAttribute("x1", points[i][0]); cross.setAttribute("x2", points[i][0]);
+    marker.setAttribute("cx", points[i][0]); marker.setAttribute("cy", points[i][1]);
+    svg.classList.add("hovering");
+    const bucket = buckets[i];
+    tip.innerHTML = `<b>${escapeHTML(bucketLabel(bucket.start))}</b> ${bucket.files ? `${escapeHTML(formatBytes(bucket.bytes))} · ${escapeHTML(plural(bucket.files, "{n} file", "{n} files"))}` : t("no changes")}`;
+    tip.classList.add("visible");
+    tip.style.left = `${Math.min(event.clientX + 14, innerWidth - tip.offsetWidth - 10)}px`;
+    tip.style.top = `${event.clientY - tip.offsetHeight - 12}px`;
+  });
+  svg.addEventListener("pointerleave", () => { svg.classList.remove("hovering"); tip.classList.remove("visible"); });
+}
+
+// Bar segments explain themselves on hover through the shared tooltip.
+function bindTips() {
+  const tip = $("#tip");
+  document.addEventListener("pointerover", (event) => {
+    const segment = event.target.closest?.("[data-tip]");
+    if (!segment) return;
+    tip.textContent = segment.dataset.tip;
+    tip.classList.add("visible");
+  });
+  document.addEventListener("pointermove", (event) => {
+    if (!event.target.closest?.("[data-tip]")) return;
+    tip.style.left = `${Math.min(event.clientX + 14, innerWidth - tip.offsetWidth - 10)}px`;
+    tip.style.top = `${event.clientY - tip.offsetHeight - 12}px`;
+  });
+  document.addEventListener("pointerout", (event) => { if (event.target.closest?.("[data-tip]")) tip.classList.remove("visible"); });
+}
+
+// Light or dark: the system decides until the user picks one (theme.js).
+function currentTheme() {
+  return document.documentElement.dataset.theme || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+}
+
+function markTheme() {
+  const theme = currentTheme();
+  $$("[data-theme-set]").forEach((button) => button.setAttribute("aria-pressed", String(button.dataset.themeSet === theme)));
+}
+
+function setTheme(theme) {
+  document.documentElement.dataset.theme = theme;
+  try { localStorage.setItem("coldshelf-theme", theme); } catch {}
+  markTheme();
+}
+
 async function openDrive(id, path = "") {
   const drive = state.drives.find((item) => item.id === id);
   if (!drive) return;
   state.selectedDrive = drive;
   state.currentPath = path;
   $("#drive-title").textContent = drive.name;
-  $("#drive-id").textContent = `${t("Offline drive")} · ${drive.id}`;
-  $("#drive-meta").textContent = `${plural(drive.file_count, "{n} file", "{n} files")} · ${formatBytes(drive.total_bytes)} · ${drive.tags.length ? drive.tags.join(" · ") : t("untagged")}`;
+  $("#drive-meta").textContent = [drive.location, plural(drive.file_count, "{n} file", "{n} files"), drive.tags.join(" · ")].filter(Boolean).join(" · ");
+  const view = capacityView(drive, state.mix[drive.id] || categoryTotals([], drive.total_bytes, drive.file_count), state.capacity[drive.id]);
+  $("#drive-capacity").innerHTML = `${capacityBarHTML(view)}<span>${view.percent === null ? capacityText(view) : `${t("{n} % full", { n: view.percent })} · ${capacityText(view)}`}</span>`;
   $("#drive-location").textContent = drive.location || t("Not recorded");
   $("#drive-last-scan").textContent = formatDate(drive.last_scanned_at);
   $("#drive-catalog-id").textContent = drive.id;
@@ -655,13 +858,16 @@ async function loadEntries(path = "") {
   const body = $("#entry-results");
   try {
     const entries = await api(`/api/drives/${encodeURIComponent(drive.id)}/entries?path=${encodeURIComponent(path)}&limit=1000`);
-    body.innerHTML = entries.length ? entries.map((entry) => `<tr class="${entry.kind === "directory" ? "clickable" : ""}" ${entry.kind === "directory" ? `data-entry-path="${escapeHTML(entry.path)}"` : ""}>
-      <td><span class="file-name"><span class="file-icon">${fileIcon(entry.kind, entry.extension)}</span>${escapeHTML(entry.name)}</span></td>
-      <td>${t(entry.kind)}</td><td>${entry.kind === "file" ? formatBytes(entry.size) : "—"}</td><td>${formatDate(entry.modified_at)}</td><td class="hash-cell" title="${escapeHTML(entry.hash)}">${escapeHTML(entry.hash || "—")}</td>
-    </tr>`).join("") : `<tr class="empty-row"><td colspan="5">${t("This folder is empty in the selected snapshot.")}</td></tr>`;
-    body.querySelectorAll("[data-entry-path]").forEach((row) => row.addEventListener("click", () => loadEntries(row.dataset.entryPath)));
+    body.innerHTML = entries.length ? entries.map((entry) => `<tr class="${entry.kind === "directory" ? "clickable" : ""}" ${entry.kind === "directory" ? `data-entry-path="${escapeHTML(entry.path)}" tabindex="0"` : ""}>
+      <td><span class="file-name">${categoryDot(entry.extension, entry.kind)}<span>${escapeHTML(entry.name)}</span></span></td>
+      <td class="num">${entry.kind === "file" ? formatBytes(entry.size) : "—"}</td><td>${formatDate(entry.modified_at)}</td><td class="hash-cell" title="${escapeHTML(entry.hash)}">${escapeHTML(entry.hash || "—")}</td>
+    </tr>`).join("") : `<tr class="empty-row"><td colspan="4">${t("This folder is empty in the selected snapshot.")}</td></tr>`;
+    body.querySelectorAll("[data-entry-path]").forEach((row) => {
+      row.addEventListener("click", () => loadEntries(row.dataset.entryPath));
+      row.addEventListener("keydown", (event) => { if (event.key === "Enter") loadEntries(row.dataset.entryPath); });
+    });
   } catch (error) {
-    body.innerHTML = `<tr class="empty-row"><td colspan="5">${escapeHTML(error.message)}</td></tr>`;
+    body.innerHTML = `<tr class="empty-row"><td colspan="4">${escapeHTML(error.message)}</td></tr>`;
   }
 }
 
@@ -669,6 +875,7 @@ function renderBreadcrumbs(current) {
   const parts = current ? current.split("/") : [];
   const crumbs = [{ label: state.selectedDrive.name, path: "" }];
   parts.forEach((part, index) => crumbs.push({ label: part, path: parts.slice(0, index + 1).join("/") }));
+  $("#breadcrumbs").hidden = !parts.length;
   $("#breadcrumbs").innerHTML = crumbs.map((crumb, index) => `${index ? "<span>/</span>" : ""}<button data-crumb-path="${escapeHTML(crumb.path)}">${escapeHTML(crumb.label)}</button>`).join("");
   $$("#breadcrumbs button").forEach((button) => button.addEventListener("click", () => loadEntries(button.dataset.crumbPath)));
 }
@@ -684,7 +891,7 @@ async function toggleHistory() {
   panel.classList.toggle("hidden");
   if (panel.classList.contains("hidden")) return;
   const complete = state.snapshots.filter((snapshot) => snapshot.status === "complete");
-  panel.innerHTML = `<div class="panel-heading"><div><p class="eyebrow">${t("Change memory")}</p><h2>${t("Snapshot history")}</h2></div>${complete.length >= 2 ? `<button id="compare-latest" class="button secondary">${t("Compare latest two")}</button>` : ""}</div>
+  panel.innerHTML = `<div class="panel-heading"><h2>${t("Snapshot history")}</h2>${complete.length >= 2 ? `<button id="compare-latest" class="button">${t("Compare latest two")}</button>` : ""}</div>
     <div class="snapshot-list">${state.snapshots.map((snapshot) => `<div class="snapshot-row"><code>#${snapshot.id}</code><div><strong>${formatDate(snapshot.completed_at || snapshot.started_at)}</strong><div class="subtle">${plural(snapshot.file_count, "{n} file", "{n} files")} · ${formatBytes(snapshot.total_bytes)} · ${snapshot.error_count > 0 ? `<button type="button" class="text-button" data-snapshot-errors="${snapshot.id}" aria-expanded="false" aria-controls="snapshot-errors-${snapshot.id}">${readErrorsLabel(snapshot.error_count)}</button>` : readErrorsLabel(0)}</div></div><span class="status-chip">${t(snapshot.status)}</span>${snapshot.error_count > 0 ? `<div id="snapshot-errors-${snapshot.id}" class="diff-list snapshot-errors" hidden></div>` : ""}</div>`).join("") || `<p class="subtle">${t("No snapshots yet.")}</p>`}</div><div id="diff-results" class="diff-list"></div>`;
   if (complete.length >= 2) $("#compare-latest").addEventListener("click", () => compareSnapshots(complete[1].id, complete[0].id));
   panel.querySelectorAll("[data-snapshot-errors]").forEach((button) => button.addEventListener("click", () => toggleSnapshotErrors(button)));
@@ -725,12 +932,57 @@ async function compareSnapshots(from, to) {
   } catch (error) { target.innerHTML = `<p class="subtle">${escapeHTML(error.message)}</p>`; }
 }
 
+// Exact duplicates, biggest saving first: each group is one content (same
+// full SHA-256) and every place it is stored.
+function duplicateSummary(groups) {
+  const copies = groups.reduce((sum, group) => sum + group.files.length, 0);
+  const repeated = groups.reduce((sum, group) => sum + group.size * (group.files.length - 1), 0);
+  return { groups: groups.length, copies, repeated };
+}
+
+function duplicatesHTML(groups, drives = []) {
+  if (!groups.length) return `<div class="empty-card"><h3>${t("No exact duplicates yet.")}</h3><p>${t("Choose “Full SHA-256” during a scan to prove which files are byte-for-byte identical.")}</p></div>`;
+  const where = Object.fromEntries(drives.map((drive) => [drive.id, drive.location]));
+  const sorted = [...groups].sort((a, b) => b.size * (b.files.length - 1) - a.size * (a.files.length - 1));
+  const summary = duplicateSummary(groups);
+  const head = `<div class="dup-summary">
+    <div><span>${t("Repeated contents")}</span><strong>${formatCount(summary.groups)}</strong></div>
+    <div><span>${t("Files involved")}</span><strong>${formatCount(summary.copies)}</strong></div>
+    <div><span>${t("Space taken by the extra copies")}</span><strong>${formatBytes(summary.repeated)}</strong></div></div>`;
+  return head + sorted.map((group, groupIndex) => {
+    const first = group.files[0].path;
+    const name = first.split("/").at(-1);
+    const extension = name.includes(".") ? name.split(".").at(-1) : "";
+    const sameDrive = new Set(group.files.map((file) => file.drive_id)).size < group.files.length;
+    return `<article class="dup">
+      <div class="dup-head">${categoryDot(extension)}<h2>${escapeHTML(name)}</h2>
+        <span class="saving"><b>${formatBytes(group.size * (group.files.length - 1))}</b><small>${t("in extra copies")}</small></span></div>
+      <p class="dup-meta">${t("{size} each · {n} copies", { size: formatBytes(group.size), n: group.files.length })}${sameDrive ? ` · <span class="warn">${t("some on the same drive")}</span>` : ""} · <span class="mono" title="${escapeHTML(group.hash)}">${escapeHTML(group.hash.replace(/^sha256:/, "").slice(0, 12))}…</span></p>
+      <ol class="dup-copies">${group.files.map((file, index) => `<li><span class="n">${index + 1}</span>
+        <span class="where"><strong>${escapeHTML(file.drive_name)}</strong><small>${escapeHTML(where[file.drive_id] || t("Location not recorded"))}</small></span>
+        <span class="path-content"><span class="path-text" title="${escapeHTML(file.path)}">${escapeHTML(file.path)}</span><button type="button" class="copy-path-button" data-dup-copy="${groupIndex}:${index}"><svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg>${t("Copy")}</button></span>
+        <button type="button" class="button" data-dup-open="${groupIndex}:${index}">${t("Open folder")}</button></li>`).join("")}</ol></article>`;
+  }).join("");
+}
+
 async function loadDuplicates() {
   const target = $("#duplicate-list");
   target.innerHTML = `<div class="empty-card"><p>${t("Checking full SHA-256 fingerprints…")}</p></div>`;
   try {
     const groups = await api("/api/duplicates?limit=100");
-    target.innerHTML = groups.length ? groups.map((group) => `<article class="duplicate-group"><div class="duplicate-group-head"><strong>${escapeHTML(group.hash.slice(0, 27))}…</strong><span>${t("{size} each · {n} copies", { size: formatBytes(group.size), n: group.files.length })}</span></div>${group.files.map((file) => `<div class="duplicate-file"><strong>${escapeHTML(file.drive_name)}</strong><span title="${escapeHTML(file.path)}">${escapeHTML(file.path)}</span></div>`).join("")}</article>`).join("") : `<div class="empty-card"><h3>${t("No exact duplicates yet.")}</h3><p>${t("Choose “Full SHA-256” during a scan to prove which files are byte-for-byte identical.")}</p></div>`;
+    const sorted = [...groups].sort((a, b) => b.size * (b.files.length - 1) - a.size * (a.files.length - 1));
+    $("#duplicates-summary").textContent = groups.length >= 100 ? t("the 100 largest groups") : "";
+    target.innerHTML = duplicatesHTML(sorted, state.drives);
+    const fileAt = (key) => { const [g, f] = key.split(":").map(Number); return sorted[g].files[f]; };
+    target.querySelectorAll("[data-dup-open]").forEach((button) => button.addEventListener("click", () => {
+      const file = fileAt(button.dataset.dupOpen);
+      openDrive(file.drive_id, file.path.split("/").slice(0, -1).join("/"));
+    }));
+    target.querySelectorAll("[data-dup-copy]").forEach((button) => {
+      const file = fileAt(button.dataset.dupCopy);
+      button.setAttribute("aria-label", t("Copy path: {path}", { path: file.path }));
+      button.addEventListener("click", () => copyPath(file.path, button.closest(".path-content").querySelector(".path-text")));
+    });
   } catch (error) { target.innerHTML = `<div class="empty-card"><p>${escapeHTML(error.message)}</p></div>`; }
 }
 
@@ -1001,7 +1253,9 @@ function bindEvents() {
     location.assign("/login");
   });
   $("#refresh-library").addEventListener("click", loadLibrary);
-  $("#field-note-action").addEventListener("click", () => state.drives.length ? openDrive(state.drives[0].id) : openScanDialog());
+  $("#space-period").addEventListener("change", loadSpaceChart);
+  $$("[data-theme-set]").forEach((button) => button.addEventListener("click", () => setTheme(button.dataset.themeSet)));
+  bindTips();
   $("#export-json").addEventListener("click", () => { location.href = "/api/export?format=json"; });
   $("#export-csv").addEventListener("click", () => { location.href = "/api/export?format=csv"; });
   $("#show-history").addEventListener("click", toggleHistory);
@@ -1020,20 +1274,17 @@ function bindEvents() {
   $("#verify-mount").addEventListener("input", () => { $("#verify-force").hidden = true; });
   $("#verify-cancel").addEventListener("click", cancelVerification);
 
-  const queueSearch = (value) => {
+  const queueSearch = () => {
     clearTimeout(state.searchTimer);
-    state.searchTimer = setTimeout(() => runSearch(value), 140);
+    state.searchTimer = setTimeout(runSearch, 140);
   };
-  $("#search-stage-input").addEventListener("input", (event) => queueSearch(event.target.value));
-  $("#global-search").addEventListener("input", (event) => {
-    $("#search-stage-input").value = event.target.value;
-    showView("search");
-    queueSearch(event.target.value);
-  });
+  $("#global-search").addEventListener("input", queueSearch);
+  $("#search-drive").addEventListener("change", queueSearch);
+  $("#search-type").addEventListener("change", queueSearch);
   document.addEventListener("keydown", (event) => {
     if (event.key === "/" && !["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement.tagName)) {
       event.preventDefault();
-      showView("search");
+      $("#global-search").focus();
     }
   });
 }
@@ -1041,6 +1292,9 @@ function bindEvents() {
 bindEvents();
 translateStatic();
 loadAccess();
+markTheme();
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", markTheme);
 loadLibrary();
 const initialView = location.hash.slice(1);
-if (["dashboard", "search", "duplicates", "projects"].includes(initialView)) showView(initialView);
+if (["dashboard", "stats", "duplicates", "projects"].includes(initialView)) showView(initialView);
+else showView("dashboard");

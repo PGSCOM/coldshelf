@@ -37,7 +37,7 @@ func TestAPIAndSecurityBoundary(t *testing.T) {
 	request = httptest.NewRequest(http.MethodGet, "http://localhost/", nil)
 	response = httptest.NewRecorder()
 	srv.Handler().ServeHTTP(response, request)
-	if response.Code != http.StatusOK || response.Header().Get("Location") != "" || !bytes.Contains(response.Body.Bytes(), []byte("Know what’s on the shelf")) {
+	if response.Code != http.StatusOK || response.Header().Get("Location") != "" || !bytes.Contains(response.Body.Bytes(), []byte("Which file are you looking for?")) {
 		t.Fatalf("embedded UI response: %d location=%q", response.Code, response.Header().Get("Location"))
 	}
 
