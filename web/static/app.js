@@ -77,10 +77,12 @@ function formatDate(value) {
   return new Intl.DateTimeFormat(undefined, { dateStyle: "medium" }).format(new Date(value));
 }
 
+const htmlEscapes = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
+
+// escapeHTML makes text safe in element content and in quoted attribute
+// values: a name on a drive may contain any of these, quotes included.
 function escapeHTML(value = "") {
-  const node = document.createElement("span");
-  node.textContent = value;
-  return node.innerHTML;
+  return String(value ?? "").replace(/[&<>"']/g, (char) => htmlEscapes[char]);
 }
 
 function fileIcon(kind, extension = "") {
