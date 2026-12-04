@@ -51,10 +51,14 @@ func checkScanIdentity(ctx context.Context, c *catalog.Catalog, drive catalog.Dr
 	return nil
 }
 
-// recordScanIdentity stores the identity of a root that was just scanned
-// completely. ponytail: best effort; the next scan or verify records it.
+// recordScanIdentity stores the identity and volume size of a root that was
+// just scanned completely. ponytail: best effort; the next scan or verify
+// records them.
 func recordScanIdentity(c *catalog.Catalog, driveID, root string) {
 	if ids, err := device.Identify(root); err == nil {
 		_ = c.RecordIdentities(context.Background(), driveID, ids)
+	}
+	if space, err := device.Capacity(root); err == nil {
+		_ = c.RecordCapacity(context.Background(), driveID, space)
 	}
 }

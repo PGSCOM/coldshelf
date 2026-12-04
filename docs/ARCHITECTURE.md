@@ -79,6 +79,11 @@ keep working while another process writes.
 - `scan_runs` (version 7): the state of a batched, resumable scan (status,
   options a resume must repeat, owner token, heartbeat). See
   [SCANNING.md](SCANNING.md).
+- `drive_capacity` (version 11): the size of each drive's volume (total and
+  free bytes), read with `statfs` (`GetDiskFreeSpaceEx` on Windows) after a
+  complete scan or verification that was not forced. It only reads filesystem
+  statistics, never files. A drive without a row has an unknown size. The web
+  interface reads it from `GET /api/capacity` to show how full each drive is.
 
 `import-catalog` does not copy the source catalog's preservation tables.
 

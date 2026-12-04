@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/CAOShurong/coldshelf/internal/catalog"
+	"github.com/CAOShurong/coldshelf/internal/device"
 	"github.com/CAOShurong/coldshelf/internal/importer"
 	"github.com/CAOShurong/coldshelf/internal/label"
 	"github.com/CAOShurong/coldshelf/internal/scanner"
@@ -436,6 +437,7 @@ func scanCommand(args []string, stdout, stderr io.Writer) error {
 	completed = true
 	if !*forceIdentity {
 		recordMountIdentity(c, drive.ID, identities, stderr)
+		recordMountCapacity(c, drive.ID, root)
 	}
 	if *jsonOutput {
 		return json.NewEncoder(stdout).Encode(struct {
@@ -1116,11 +1118,12 @@ func seedDemo(c *catalog.Catalog) error {
 		name, source, location string
 		tags                   []string
 		groups                 []demoGroup
+		capacity               uint64
 	}
 	drives := []demoDrive{
-		{"Amber Archive", `E:\\AMBER_ARCHIVE`, "Blue case · shelf B", []string{"client-work", "video", "2019–2024"}, []demoGroup{{"Projects/Aurora/Camera", "AURORA_A_CAM_%04d.mov", 168, 11_800_000_000}, {"Projects/NeonHarbor/Exports", "NH_MASTER_%03d.mov", 42, 24_200_000_000}, {"Audio/Field", "FIELD_%04d.wav", 320, 94_000_000}, {"Documents/Invoices", "invoice_%04d.pdf", 760, 420_000}}},
-		{"Silver Photos", `F:\\SILVER_PHOTOS`, "Fireproof box · slot 03", []string{"photography", "raw", "family"}, []demoGroup{{"Photos/2025/Iceland/RAW", "DSC_%05d.ARW", 1280, 48_000_000}, {"Photos/2024/Family", "IMG_%05d.CR3", 940, 36_000_000}, {"Lightroom/Previews", "preview_%05d.jpg", 2100, 1_200_000}}},
-		{"Field Backup 07", `/Volumes/FIELD_BACKUP_07`, "Black Pelican · bay 7", []string{"field", "backup", "research"}, []demoGroup{{"Research/Microscopy/Raw", "sample_%04d.tif", 610, 820_000_000}, {"Research/Measurements", "sweep_%05d.csv", 3400, 580_000}, {"Recovery/Checksums", "manifest_%03d.sha256", 88, 84_000}}},
+		{"Amber Archive", `E:\\AMBER_ARCHIVE`, "Blue case · shelf B", []string{"client-work", "video", "2019–2024"}, []demoGroup{{"Projects/Aurora/Camera", "AURORA_A_CAM_%04d.mov", 168, 11_800_000_000}, {"Projects/NeonHarbor/Exports", "NH_MASTER_%03d.mov", 42, 24_200_000_000}, {"Audio/Field", "FIELD_%04d.wav", 320, 94_000_000}, {"Documents/Invoices", "invoice_%04d.pdf", 760, 420_000}}, 4_000_000_000_000},
+		{"Silver Photos", `F:\\SILVER_PHOTOS`, "Fireproof box · slot 03", []string{"photography", "raw", "family"}, []demoGroup{{"Photos/2025/Iceland/RAW", "DSC_%05d.ARW", 1280, 48_000_000}, {"Photos/2024/Family", "IMG_%05d.CR3", 940, 36_000_000}, {"Lightroom/Previews", "preview_%05d.jpg", 2100, 1_200_000}}, 128_000_000_000},
+		{"Field Backup 07", `/Volumes/FIELD_BACKUP_07`, "Black Pelican · bay 7", []string{"field", "backup", "research"}, []demoGroup{{"Research/Microscopy/Raw", "sample_%04d.tif", 610, 820_000_000}, {"Research/Measurements", "sweep_%05d.csv", 3400, 580_000}, {"Recovery/Checksums", "manifest_%03d.sha256", 88, 84_000}}, 1_000_000_000_000},
 	}
 	for index, input := range drives {
 		drive, err := c.CreateDrive(context.Background(), catalog.NewDrive{Name: input.name, SourcePath: input.source, Location: input.location, Tags: input.tags, Notes: "Generated demonstration catalog; no source files are required."})
@@ -1136,6 +1139,13 @@ func seedDemo(c *catalog.Catalog) error {
 			}
 		}
 		if err := writeDemoSnapshot(c, drive.ID, input.source, entries, time.Now().Add(-time.Duration(index+1)*22*time.Hour)); err != nil {
+			return err
+		}
+		var used uint64
+		for _, entry := range entries {
+			used += uint64(entry.Size)
+		}
+		if err := c.RecordCapacity(context.Background(), drive.ID, device.Space{Total: input.capacity, Free: input.capacity - used}); err != nil {
 			return err
 		}
 	}

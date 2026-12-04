@@ -19,7 +19,7 @@ import (
 // catalog that observed it. The same holds for SMART reports and drive events.
 const (
 	preservationVersionKey    = "preservation_schema_version"
-	preservationSchemaVersion = 10
+	preservationSchemaVersion = 11
 )
 
 // scanErrorsDDL is the current scan_errors table. Version 10 added op
@@ -273,6 +273,15 @@ var preservationSchemaStatements = []string{
 	`CREATE TRIGGER IF NOT EXISTS archive_members_ad AFTER DELETE ON archive_members BEGIN
 			INSERT INTO archive_members_fts(archive_members_fts, rowid, member_path) VALUES ('delete', old.rowid, old.member_path);
 		END`,
+	// Version 11: the size of each drive's volume, read from the filesystem
+	// at the end of its latest successful scan or verification (statfs; never
+	// from the drive's files). Absent means unknown, never "empty".
+	`CREATE TABLE IF NOT EXISTS drive_capacity (
+			drive_id TEXT PRIMARY KEY REFERENCES drives(id) ON DELETE CASCADE,
+			total_bytes INTEGER NOT NULL CHECK (total_bytes > 0),
+			free_bytes INTEGER NOT NULL CHECK (free_bytes >= 0 AND free_bytes <= total_bytes),
+			observed_at INTEGER NOT NULL
+		)`,
 }
 
 // migratePreservationTx creates the fork tables after the upstream migration.
