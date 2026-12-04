@@ -794,7 +794,7 @@ func labelCommand(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	value, err := label.SVG(drive)
+	value, err := label.SVG(drive, false)
 	if err != nil {
 		return err
 	}

@@ -6,6 +6,11 @@ All notable changes are documented here. ColdShelf follows semantic versioning a
 
 ### Added
 
+- **Spanish interface.** The web UI, the LAN login page and the printable QR
+  label switch to Spanish when the browser prefers it (`navigator.language` /
+  `Accept-Language`), and stay in English otherwise. Strings live in
+  `web/static/es.js`, keyed by the English text; a missing key shows English.
+  API errors, logs and the CLI stay in English.
 - **Find on shelf.** The drive view shows a QR code that opens
   [QRRadar](https://github.com/PGSCOM/QRRadar) on a phone. Point the camera at the
   shelf and the drive's printed label is highlighted. Only the catalog ID is sent,

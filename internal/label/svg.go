@@ -61,7 +61,29 @@ func writeModules(out *bytes.Buffer, bitmap [][]bool, x, y, size float64) {
 	}
 }
 
-func SVG(drive catalog.Drive) ([]byte, error) {
+// labelText is the printed wording of a label, in English or Spanish.
+type labelText struct {
+	title, desc, kicker, location, notScanned, scanned, hint, tagline, subline string
+}
+
+var labelTexts = map[bool]labelText{
+	false: {
+		title: "ColdShelf label for %s", desc: "Printable label identifying offline drive %s",
+		kicker: "COLDSHELF / OFFLINE DRIVE", location: "Location: ", notScanned: "Not scanned yet",
+		scanned: "%s files · %s · scanned %s", hint: "Scan this label to recover the catalog ID. No cloud or account required.",
+		tagline: "KNOW WHAT'S INSIDE", subline: "even while this drive is unplugged",
+	},
+	true: {
+		title: "Etiqueta de ColdShelf para %s", desc: "Etiqueta imprimible que identifica el disco sin conexión %s",
+		kicker: "COLDSHELF / SIN CONEXIÓN", location: "Ubicación: ", notScanned: "Aún sin escanear",
+		scanned: "%s archivos · %s · escaneado %s", hint: "Escanea esta etiqueta para recuperar el ID del catálogo. Sin nube ni cuenta.",
+		tagline: "QUÉ HAY DENTRO", subline: "aunque el disco esté desconectado",
+	},
+}
+
+// SVG draws a drive's printable label, in Spanish when spanish is true.
+func SVG(drive catalog.Drive, spanish bool) ([]byte, error) {
+	text := labelTexts[spanish]
 	code, err := qrcode.New(payloadPrefix+drive.ID, qrcode.Medium)
 	if err != nil {
 		return nil, fmt.Errorf("create label QR: %w", err)
@@ -74,31 +96,31 @@ func SVG(drive catalog.Drive) ([]byte, error) {
 
 	var out bytes.Buffer
 	fmt.Fprintf(&out, `<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d" viewBox="0 0 %d %d" role="img" aria-labelledby="title desc">`, canvasWidth, canvasHeight, canvasWidth, canvasHeight)
-	fmt.Fprintf(&out, `<title id="title">ColdShelf label for %s</title>`, html.EscapeString(drive.Name))
-	fmt.Fprintf(&out, `<desc id="desc">Printable label identifying offline drive %s</desc>`, html.EscapeString(drive.ID))
+	fmt.Fprintf(&out, `<title id="title">%s</title>`, html.EscapeString(fmt.Sprintf(text.title, drive.Name)))
+	fmt.Fprintf(&out, `<desc id="desc">%s</desc>`, html.EscapeString(fmt.Sprintf(text.desc, drive.ID)))
 	out.WriteString(`<rect width="1200" height="720" rx="48" fill="#f4f0e7"/>`)
 	out.WriteString(`<rect x="24" y="24" width="1152" height="672" rx="34" fill="none" stroke="#18211b" stroke-width="4" stroke-dasharray="12 10"/>`)
 	out.WriteString(`<path d="M88 122h74l21 26h116v72H88z" fill="#d7ff64" stroke="#18211b" stroke-width="5" stroke-linejoin="round"/>`)
-	out.WriteString(`<text x="88" y="282" font-family="Arial, Helvetica, sans-serif" font-size="35" font-weight="700" letter-spacing="4" fill="#5b625c">COLDSHELF / OFFLINE DRIVE</text>`)
+	out.WriteString(`<text x="88" y="282" font-family="Arial, Helvetica, sans-serif" font-size="35" font-weight="700" letter-spacing="4" fill="#5b625c">` + text.kicker + `</text>`)
 	fmt.Fprintf(&out, `<text x="88" y="370" font-family="Arial, Helvetica, sans-serif" font-size="72" font-weight="800" fill="#18211b">%s</text>`, html.EscapeString(truncate(drive.Name, 24)))
 	fmt.Fprintf(&out, `<text x="88" y="432" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="31" fill="#4e584f">%s</text>`, html.EscapeString(drive.ID))
 	location := drive.Location
 	if strings.TrimSpace(location) == "" {
-		location = "Location: ____________________"
+		location = text.location + "____________________"
 	} else {
-		location = "Location: " + location
+		location = text.location + location
 	}
 	fmt.Fprintf(&out, `<text x="88" y="520" font-family="Arial, Helvetica, sans-serif" font-size="34" fill="#18211b">%s</text>`, html.EscapeString(truncate(location, 34)))
-	meta := "Not scanned yet"
+	meta := text.notScanned
 	if !drive.LastScannedAt.IsZero() {
-		meta = fmt.Sprintf("%s files · %s · scanned %s", formatCount(drive.FileCount), formatBytes(drive.TotalBytes), drive.LastScannedAt.In(time.Local).Format("2006-01-02"))
+		meta = fmt.Sprintf(text.scanned, formatCount(drive.FileCount), formatBytes(drive.TotalBytes), drive.LastScannedAt.In(time.Local).Format("2006-01-02"))
 	}
 	fmt.Fprintf(&out, `<text x="88" y="576" font-family="Arial, Helvetica, sans-serif" font-size="27" fill="#5b625c">%s</text>`, html.EscapeString(meta))
-	out.WriteString(`<text x="88" y="642" font-family="Arial, Helvetica, sans-serif" font-size="24" fill="#5b625c">Scan this label to recover the catalog ID. No cloud or account required.</text>`)
+	out.WriteString(`<text x="88" y="642" font-family="Arial, Helvetica, sans-serif" font-size="24" fill="#5b625c">` + text.hint + `</text>`)
 	out.WriteString(`<rect x="724" y="68" width="408" height="408" rx="24" fill="#ffffff" stroke="#18211b" stroke-width="4"/>`)
 	writeModules(&out, bitmap, qrX, qrY, qrSize)
-	out.WriteString(`<text x="928" y="535" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="24" font-weight="700" fill="#18211b">KNOW WHAT'S INSIDE</text>`)
-	out.WriteString(`<text x="928" y="570" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="20" fill="#5b625c">even while this drive is unplugged</text>`)
+	out.WriteString(`<text x="928" y="535" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="24" font-weight="700" fill="#18211b">` + html.EscapeString(text.tagline) + `</text>`)
+	out.WriteString(`<text x="928" y="570" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="20" fill="#5b625c">` + text.subline + `</text>`)
 	out.WriteString(`</svg>`)
 	return out.Bytes(), nil
 }
