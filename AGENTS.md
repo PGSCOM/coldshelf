@@ -1,8 +1,6 @@
 # AGENTS.md
 
-Local guidance for coding agents working in this checkout. This file is
-**local only**: it is listed in `.git/info/exclude` and must never be committed,
-pushed, or included in a pull request.
+Guidance for coding agents working in this checkout.
 
 ## What this checkout is
 
