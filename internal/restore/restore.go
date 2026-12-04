@@ -630,7 +630,8 @@ func (r *restorer) restore(ctx context.Context, entry catalog.Entry) (*catalog.R
 		if read != entry.Size {
 			message = fmt.Sprintf("read %d bytes, the catalog says %d", read, entry.Size)
 		}
-		if !entry.ModifiedAt.IsZero() && !info.ModTime().Equal(entry.ModifiedAt) {
+		// The catalog keeps whole seconds; the drive's sub-second part is not a change.
+		if !entry.ModifiedAt.IsZero() && info.ModTime().Unix() != entry.ModifiedAt.Unix() {
 			message += "; the file was modified on the drive after the scan"
 		}
 		return problem("corrupt_source", message)
