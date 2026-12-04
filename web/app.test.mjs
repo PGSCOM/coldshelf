@@ -26,13 +26,6 @@ function createHarness(writeText, language) {
     createRange() {
       return { selectNodeContents(node) { this.node = node; } };
     },
-    createElement() {
-      return {
-        // Serialize like a browser text node: &, < and > are escaped.
-        set textContent(value) { this.value = String(value).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); },
-        get innerHTML() { return this.value; },
-      };
-    },
   };
   const context = {
     clearTimeout() {},
@@ -83,6 +76,22 @@ test("copyPath selects the visible path when the API is unavailable", async () =
 
   assert.equal(harness.selectedNode(), pathNode);
   assert.equal(harness.toast.textContent, "Clipboard access is unavailable. Select the path and copy it manually.");
+});
+
+test("escapeHTML keeps a quoted name inside its attribute", () => {
+  const harness = createHarness();
+  const escape = harness.context.escapeHTML;
+
+  // A folder named Fotos "2019" used to end data-entry-path at the first quote.
+  assert.equal(escape(`Fotos "2019" & <'raw'>`), "Fotos &quot;2019&quot; &amp; &lt;&#39;raw&#39;&gt;");
+  assert.equal(escape(null), "");
+  assert.equal(escape(undefined), "");
+  assert.equal(escape(0), "0");
+  const report = projectReport();
+  report.root_reports[0].path = `x" onmouseover="alert(1)`;
+  const html = harness.context.projectDetailHTML(report);
+  assert.ok(!html.includes(`x" onmouseover`));
+  assert.match(html, /title="Alpha:\/x&quot; onmouseover=&quot;alert\(1\)"/);
 });
 
 test("scanErrorsHTML escapes untrusted paths and reports unstored errors", () => {
