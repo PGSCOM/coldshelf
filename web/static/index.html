@@ -124,7 +124,11 @@
         <section id="view-drive" class="view" aria-labelledby="drive-title">
           <div class="drive-detail-head">
             <div><button class="back-button" data-view="dashboard">← Library</button><p id="drive-id" class="eyebrow"></p><h1 id="drive-title">Drive</h1><p id="drive-meta" class="lede"></p></div>
-            <div class="hero-actions"><button id="rescan-drive" class="button primary" data-write>Rescan</button><a id="drive-label" class="button secondary" target="_blank" rel="noopener">Print QR label</a></div>
+            <div class="hero-actions"><button id="rescan-drive" class="button primary" data-write>Rescan</button><a id="drive-label" class="button secondary" target="_blank" rel="noopener">Print QR label</a><button id="drive-find-toggle" class="button secondary" type="button" aria-expanded="false" aria-controls="drive-find">Find on shelf</button></div>
+          </div>
+          <div id="drive-find" class="drive-find" hidden>
+            <img id="drive-find-qr" alt="QR code that opens the shelf finder on a phone" width="152" height="152" />
+            <div><strong>Point your phone at the shelf</strong><p>Scan this code, then sweep the camera along your drives: this drive’s label lights up green. Only the catalog ID leaves this computer.</p><a id="drive-find-link" target="_blank" rel="noopener">Open the finder on this device</a></div>
           </div>
           <div class="drive-info-strip">
             <div><span>Physical location</span><strong id="drive-location">Not recorded</strong></div>

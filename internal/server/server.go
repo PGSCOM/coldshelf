@@ -63,6 +63,8 @@ func New(c *catalog.Catalog, version string) (*Server, error) {
 	mux.HandleFunc("GET /api/restores/{id}/items", s.restoreItems)
 	mux.HandleFunc("GET /api/drives/{id}/diff", s.diff)
 	mux.HandleFunc("GET /api/drives/{id}/label.svg", s.driveLabel)
+	mux.HandleFunc("GET /api/drives/{id}/find.svg", s.driveFindQR)
+	mux.HandleFunc("GET /api/drives/{id}/find", s.driveFind)
 	mux.HandleFunc("GET /api/projects", s.projects)
 	mux.HandleFunc("GET /api/projects/{id}", s.project)
 	mux.HandleFunc("GET /api/search", s.search)
@@ -251,6 +253,32 @@ func (s *Server) driveLabel(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`inline; filename="coldshelf-%s.svg"`, drive.ID))
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(value)
+}
+
+// driveFindQR is a QR of the shelf-finder link, for a phone to scan off the screen.
+func (s *Server) driveFindQR(w http.ResponseWriter, r *http.Request) {
+	drive, err := s.catalog.GetDrive(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusNotFound, err)
+		return
+	}
+	value, err := label.FindSVG(drive.ID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	w.Header().Set("Content-Type", "image/svg+xml; charset=utf-8")
+	_, _ = w.Write(value)
+}
+
+// driveFind redirects to the shelf finder, so its URL lives only in label.FindURL.
+func (s *Server) driveFind(w http.ResponseWriter, r *http.Request) {
+	drive, err := s.catalog.GetDrive(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusNotFound, err)
+		return
+	}
+	http.Redirect(w, r, label.FindURL(drive.ID), http.StatusFound)
 }
 
 func (s *Server) search(w http.ResponseWriter, r *http.Request) {

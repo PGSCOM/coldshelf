@@ -207,9 +207,21 @@ async function openDrive(id, path = "") {
   $("#drive-last-scan").textContent = formatDate(drive.last_scanned_at);
   $("#drive-catalog-id").textContent = drive.id;
   $("#drive-label").href = `/api/drives/${encodeURIComponent(id)}/label.svg`;
+  $("#drive-find-link").href = `/api/drives/${encodeURIComponent(id)}/find`;
+  $("#drive-find-qr").removeAttribute("src");
+  toggleFind(false);
   $("#history-panel").classList.add("hidden");
   showView("drive");
   await Promise.all([loadEntries(path), loadSnapshots(), loadVerification(), loadIdentity(), loadHealth(), loadPolicy()]);
+}
+
+// The finder QR is only fetched when asked for, so browsing drives costs nothing.
+function toggleFind(open) {
+  $("#drive-find").hidden = !open;
+  $("#drive-find-toggle").setAttribute("aria-expanded", String(open));
+  if (open && !$("#drive-find-qr").getAttribute("src")) {
+    $("#drive-find-qr").src = `/api/drives/${encodeURIComponent(state.selectedDrive.id)}/find.svg`;
+  }
 }
 
 async function loadVerification() {
@@ -962,6 +974,7 @@ function bindEvents() {
   $("#export-csv").addEventListener("click", () => { location.href = "/api/export?format=csv"; });
   $("#show-history").addEventListener("click", toggleHistory);
   $("#rescan-drive").addEventListener("click", () => openScanDialog(state.selectedDrive));
+  $("#drive-find-toggle").addEventListener("click", () => toggleFind($("#drive-find").hidden));
   $("#close-scan").addEventListener("click", () => $("#scan-dialog").close());
   $("#cancel-scan").addEventListener("click", stopScanOrClose);
   $("#scan-form").addEventListener("submit", submitScan);
