@@ -465,41 +465,76 @@ func (g *lanGate) validSession(r *http.Request) bool {
 
 var loginPage = template.Must(template.New("login").Parse(web.LoginPage))
 
-func renderLogin(w http.ResponseWriter, status int, message string) {
+// loginText is the login page wording, in English or Spanish.
+type loginText struct {
+	Lang, Title, Tagline, Mode, ModeNote, Heading, CopyBefore, CopyAfter, Label, Button string
+	tooMany, noMatch, noSession                                                         string
+}
+
+var loginTexts = map[bool]loginText{
+	false: {
+		Lang: "en", Title: "Sign in", Tagline: "Offline drive catalog", Mode: "LAN mode", ModeNote: "TLS · access token required",
+		Heading: "The shelf is locked.", CopyBefore: "This catalog is shared on your network. Paste the token from the file passed to",
+		CopyAfter: "on the machine running ColdShelf.", Label: "Access token", Button: "Unlock",
+		tooMany: "Too many failed attempts. Try again in %s.", noMatch: "That token does not match. Check the token file on the ColdShelf machine.",
+		noSession: "Could not start a session.",
+	},
+	true: {
+		Lang: "es", Title: "Iniciar sesión", Tagline: "Catálogo de discos sin conexión", Mode: "Modo LAN", ModeNote: "TLS · se necesita un token de acceso",
+		Heading: "La estantería está cerrada.", CopyBefore: "Este catálogo se comparte en tu red. Pega el token del archivo indicado con",
+		CopyAfter: "en el equipo donde se ejecuta ColdShelf.", Label: "Token de acceso", Button: "Desbloquear",
+		tooMany: "Demasiados intentos fallidos. Vuelve a intentarlo en %s.", noMatch: "Ese token no coincide. Revisa el archivo del token en el equipo de ColdShelf.",
+		noSession: "No se pudo iniciar la sesión.",
+	},
+}
+
+// spanish reports whether the browser prefers Spanish, like app.js does
+// with navigator.language.
+// ponytail: only the first Accept-Language tag counts, q-values are ignored.
+func spanish(r *http.Request) bool {
+	first, _, _ := strings.Cut(r.Header.Get("Accept-Language"), ",")
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(first)), "es")
+}
+
+func renderLogin(w http.ResponseWriter, text loginText, status int, message string) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	// With no-referrer, browsers send "Origin: null" on a form post, which
 	// the Origin check refuses. same-origin still sends nothing elsewhere.
 	w.Header().Set("Referrer-Policy", "same-origin")
 	w.WriteHeader(status)
-	_ = loginPage.Execute(w, map[string]string{"Error": message})
+	_ = loginPage.Execute(w, struct {
+		loginText
+		Error string
+	}{text, message})
 }
 
 func (g *lanGate) login(w http.ResponseWriter, r *http.Request) {
+	text := loginTexts[spanish(r)]
 	switch r.Method {
 	case http.MethodGet, http.MethodHead:
 		if isLocalRequest(r) || g.validSession(r) {
 			http.Redirect(w, r, "/", http.StatusSeeOther)
 			return
 		}
-		renderLogin(w, http.StatusOK, "")
+		renderLogin(w, text, http.StatusOK, "")
 	case http.MethodPost:
 		ip := remoteIP(r)
 		if wait := g.blocked(ip); wait > 0 {
 			w.Header().Set("Retry-After", strconv.Itoa(int((wait+time.Second-1)/time.Second)))
-			renderLogin(w, http.StatusTooManyRequests, fmt.Sprintf("Too many failed attempts. Try again in %s.", wait.Round(time.Second)))
+			renderLogin(w, text, http.StatusTooManyRequests, fmt.Sprintf(text.tooMany, wait.Round(time.Second)))
 			return
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 4096)
 		if err := r.ParseForm(); err != nil || !g.tokenMatches(r.PostForm.Get("token")) {
 			g.fail(ip)
-			renderLogin(w, http.StatusUnauthorized, "That token does not match. Check the token file on the ColdShelf machine.")
+			renderLogin(w, text, http.StatusUnauthorized, text.noMatch)
 			return
 		}
 		g.succeed(ip)
 		cookie, err := g.newSession()
 		if err != nil {
-			renderLogin(w, http.StatusInternalServerError, "Could not start a session.")
+			renderLogin(w, text, http.StatusInternalServerError, text.noSession)
 			return
 		}
 		http.SetCookie(w, cookie)

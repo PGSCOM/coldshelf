@@ -7,7 +7,7 @@ const appSource = fs
   .readFileSync(new URL("./static/app.js", import.meta.url), "utf8")
   .split("\nbindEvents();")[0];
 
-function createHarness(writeText) {
+function createHarness(writeText, language) {
   let selectedNode = null;
   const toast = {
     textContent: "",
@@ -41,12 +41,13 @@ function createHarness(writeText) {
     history: { replaceState() {} },
     Intl,
     location: { hash: "" },
-    navigator: writeText ? { clipboard: { writeText } } : {},
+    navigator: { language, ...(writeText ? { clipboard: { writeText } } : {}) },
     setTimeout() { return 1; },
     URLSearchParams,
     window: { getSelection: () => selection },
   };
   vm.createContext(context);
+  if (language) vm.runInContext(fs.readFileSync(new URL("./static/es.js", import.meta.url), "utf8"), context);
   vm.runInContext(appSource, context);
   return { context, selectedNode: () => selectedNode, toast };
 }
@@ -401,4 +402,14 @@ test("projectVerdict flags folders on unscanned drives or matching no file", () 
   const verdict = harness.context.projectVerdict(report);
   assert.equal(verdict.alarm, true);
   assert.equal(verdict.text, "1 folder not scanned or matching no file");
+});
+
+test("a Spanish browser gets Spanish text, with placeholders and plurals filled", () => {
+  const { context } = createHarness(undefined, "es-ES");
+  assert.equal(context.verificationSummary(undefined), "Nunca verificado");
+  assert.equal(context.verifyJobMessage({ status: "interrupted", error: "drive root unavailable" }), "Verificación interrumpida: drive root unavailable");
+  assert.equal(context.readErrorsLabel(1), "1 error de lectura");
+  assert.equal(context.readErrorsLabel(3), "3 errores de lectura");
+  // A string missing from the dictionary falls back to English.
+  assert.equal(context.t("Not in the dictionary {n}", { n: 2 }), "Not in the dictionary 2");
 });

@@ -1,12 +1,12 @@
 <!doctype html>
-<html lang="en">
+<html lang="{{.Lang}}">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="color-scheme" content="light" />
     <meta name="theme-color" content="#172019" />
     <meta name="robots" content="noindex" />
-    <title>ColdShelf · Sign in</title>
+    <title>ColdShelf · {{.Title}}</title>
     <link rel="icon" href="/mark.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="/styles.css" />
   </head>
@@ -15,22 +15,22 @@
       <aside class="sidebar login-side">
         <div class="brand">
           <span class="brand-mark" aria-hidden="true"><span></span></span>
-          <span><strong>ColdShelf</strong><small>Offline drive catalog</small></span>
+          <span><strong>ColdShelf</strong><small>{{.Tagline}}</small></span>
         </div>
         <div class="privacy-card">
           <span class="privacy-dot" aria-hidden="true"></span>
-          <div><strong>LAN mode</strong><small>TLS · access token required</small></div>
+          <div><strong>{{.Mode}}</strong><small>{{.ModeNote}}</small></div>
         </div>
       </aside>
 
       <main id="main" class="main-content login-main">
         <form class="login-card" method="post" action="/login">
-          <h1>The shelf is locked.</h1>
-          <p class="login-copy">This catalog is shared on your network. Paste the token from the file passed to <code>--token-file</code> on the machine running ColdShelf.</p>
-          <label for="token">Access token</label>
+          <h1>{{.Heading}}</h1>
+          <p class="login-copy">{{.CopyBefore}} <code>--token-file</code> {{.CopyAfter}}</p>
+          <label for="token">{{.Label}}</label>
           <input id="token" name="token" type="password" autocomplete="current-password" spellcheck="false" required autofocus />
           {{if .Error}}<p class="login-error" role="alert">{{.Error}}</p>{{end}}
-          <button type="submit" class="button primary">Unlock</button>
+          <button type="submit" class="button primary">{{.Button}}</button>
         </form>
       </main>
     </div>

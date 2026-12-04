@@ -244,7 +244,7 @@ func (s *Server) driveLabel(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, err)
 		return
 	}
-	value, err := label.SVG(drive)
+	value, err := label.SVG(drive, spanish(r))
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err)
 		return

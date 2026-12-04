@@ -408,3 +408,19 @@ func TestLANFailureTrackerBounded(t *testing.T) {
 		t.Fatalf("expired records not swept, %d left", n)
 	}
 }
+
+func TestLANLoginSpeaksTheBrowserLanguage(t *testing.T) {
+	t.Parallel()
+	f := newLANFixture(t, false)
+	spanish := func(r *http.Request) { r.Header.Set("Accept-Language", "es-ES,es;q=0.9,en;q=0.8") }
+	if r := f.do("GET", "/login", spanish); !strings.Contains(r.Body.String(), `lang="es"`) || !strings.Contains(r.Body.String(), "Token de acceso") {
+		t.Fatalf("Spanish login page: %s", r.Body)
+	}
+	bad := func(r *http.Request) { loginForm("nope")(r); spanish(r) }
+	if r := f.do("POST", "/login", bad); r.Code != http.StatusUnauthorized || !strings.Contains(r.Body.String(), "no coincide") {
+		t.Fatalf("Spanish login error: %d %s", r.Code, r.Body)
+	}
+	if r := f.do("GET", "/login", nil); !strings.Contains(r.Body.String(), `lang="en"`) || !strings.Contains(r.Body.String(), "Access token") {
+		t.Fatalf("English login page: %s", r.Body)
+	}
+}

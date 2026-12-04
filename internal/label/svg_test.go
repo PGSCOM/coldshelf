@@ -12,7 +12,7 @@ import (
 
 func TestSVGIsValidAndEscaped(t *testing.T) {
 	t.Parallel()
-	value, err := label.SVG(catalog.Drive{ID: "drv_123", Name: `Photos & "Work"`, Location: "Shelf <B>"})
+	value, err := label.SVG(catalog.Drive{ID: "drv_123", Name: `Photos & "Work"`, Location: "Shelf <B>"}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -42,5 +42,17 @@ func TestFindURLAndSVG(t *testing.T) {
 	}
 	if err := xml.Unmarshal(value, new(struct{})); err != nil || !strings.Contains(string(value), "<rect") {
 		t.Fatalf("finder SVG invalid: %v", err)
+	}
+}
+
+func TestSVGInSpanish(t *testing.T) {
+	t.Parallel()
+	value, err := label.SVG(catalog.Drive{ID: "drv_123", Name: "Fotos"}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(value)
+	if !strings.Contains(text, "Ubicación: ") || !strings.Contains(text, "Aún sin escanear") || strings.Contains(text, "Location") {
+		t.Fatalf("label is not in Spanish: %s", text)
 	}
 }
