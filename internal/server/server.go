@@ -18,6 +18,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -72,6 +73,7 @@ func New(c *catalog.Catalog, version string) (*Server, error) {
 	mux.HandleFunc("GET /api/projects/{id}", s.project)
 	mux.HandleFunc("GET /api/search", s.search)
 	mux.HandleFunc("GET /api/extensions", s.extensions)
+	mux.HandleFunc("GET /api/space-over-time", s.spaceOverTime)
 	mux.HandleFunc("GET /api/duplicates", s.duplicates)
 	mux.HandleFunc("POST /api/scans", s.startScan)
 	mux.HandleFunc("GET /api/jobs", s.listJobs)
@@ -297,6 +299,21 @@ func (s *Server) capacity(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) extensions(w http.ResponseWriter, r *http.Request) {
 	value, err := s.catalog.ExtensionStats(r.Context(), r.URL.Query().Get("drive"), queryInt(r, "limit", 12))
+	respond(w, value, err)
+}
+
+// spaceOverTime groups the latest files by modification date; period is one
+// of catalog.SpacePeriods (default 30d).
+func (s *Server) spaceOverTime(w http.ResponseWriter, r *http.Request) {
+	period := r.URL.Query().Get("period")
+	if period == "" {
+		period = "30d"
+	}
+	if !slices.Contains(catalog.SpacePeriods, period) {
+		writeError(w, http.StatusBadRequest, fmt.Errorf("unknown period %q: use one of %v", period, catalog.SpacePeriods))
+		return
+	}
+	value, err := s.catalog.SpaceOverTime(r.Context(), period, time.Now())
 	respond(w, value, err)
 }
 
