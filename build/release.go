@@ -158,7 +158,7 @@ func writeZip(destination string, files map[string]string) error {
 		}
 		header.Name = name
 		header.Method = zip.Deflate
-		header.SetModTime(archiveTime)
+		header.Modified = archiveTime.UTC() // what the deprecated SetModTime did
 		writer, err := archive.CreateHeader(header)
 		if err != nil {
 			return err
