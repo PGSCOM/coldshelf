@@ -1158,10 +1158,13 @@ type demoGroup struct {
 	size               int64
 }
 
+// generateDemoEntries spreads modification times from the last few days
+// back over several years, so every period of the space-over-time chart has
+// something to show.
 func generateDemoEntries(groups []demoGroup, driveIndex int) []catalog.Entry {
 	seenDirs := make(map[string]bool)
 	entries := make([]catalog.Entry, 0)
-	baseTime := time.Date(2026, time.July, 15-driveIndex, 14, 20, 0, 0, time.UTC)
+	baseTime := time.Now().UTC().Truncate(time.Hour).Add(-time.Duration(driveIndex+1) * 5 * time.Hour)
 	for groupIndex, group := range groups {
 		parts := strings.Split(group.directory, "/")
 		for partIndex := range parts {
@@ -1185,7 +1188,7 @@ func generateDemoEntries(groups []demoGroup, driveIndex int) []catalog.Entry {
 				hash = "sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
 				size = 42_424_242
 			}
-			entries = append(entries, catalog.Entry{Path: group.directory + "/" + name, ParentPath: group.directory, Name: name, Extension: ext, Kind: "file", Size: size, ModifiedAt: baseTime.Add(-time.Duration(i) * time.Hour), Hash: hash})
+			entries = append(entries, catalog.Entry{Path: group.directory + "/" + name, ParentPath: group.directory, Name: name, Extension: ext, Kind: "file", Size: size, ModifiedAt: baseTime.Add(-time.Duration(i*(groupIndex+1)) * 6 * time.Hour), Hash: hash})
 		}
 	}
 	sort.Slice(entries, func(i, j int) bool { return entries[i].Path < entries[j].Path })
