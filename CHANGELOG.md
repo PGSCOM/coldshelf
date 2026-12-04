@@ -6,6 +6,10 @@ All notable changes are documented here. ColdShelf follows semantic versioning a
 
 ### Added
 
+- **Find on shelf.** The drive view shows a QR code that opens
+  [QRRadar](https://github.com/PGSCOM/QRRadar) on a phone. Point the camera at the
+  shelf and the drive's printed label is highlighted. Only the catalog ID is sent,
+  never the drive name (`GET /api/drives/{id}/find` and `/find.svg`).
 - `coldshelf verify DRIVE --path MOUNT [--resume] [--allow-unhashed]` re-reads every fully hashed file of a
   mounted drive, read-only, and reports corrupt (same size and date, different
   content), modified, missing and unreadable files against the drive's

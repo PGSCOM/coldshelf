@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"html"
+	"net/url"
 	"strings"
 	"time"
 
@@ -14,10 +15,54 @@ import (
 const (
 	canvasWidth  = 1200
 	canvasHeight = 720
+
+	// payloadPrefix + drive ID is what every printed label encodes.
+	payloadPrefix = "coldshelf:drive:"
+	// finderBase is QRRadar: it opens the phone camera and highlights the
+	// QR whose value matches ?qr=, so the label can be spotted on a shelf.
+	finderBase = "https://pgscom.github.io/QRRadar/"
 )
 
+// FindURL opens QRRadar looking for this drive's label. Only the catalog ID
+// leaves the machine, never the drive name.
+func FindURL(driveID string) string {
+	return finderBase + "?qr=" + url.QueryEscape(payloadPrefix+driveID)
+}
+
+// FindSVG is a bare QR of FindURL, meant to be scanned off the screen by a phone.
+func FindSVG(driveID string) ([]byte, error) {
+	code, err := qrcode.New(FindURL(driveID), qrcode.Low)
+	if err != nil {
+		return nil, fmt.Errorf("create finder QR: %w", err)
+	}
+	code.DisableBorder = true
+	bitmap := code.Bitmap()
+	if len(bitmap) == 0 {
+		return nil, fmt.Errorf("create finder QR: empty bitmap")
+	}
+	const quiet, size = 16, 288
+	var out bytes.Buffer
+	fmt.Fprintf(&out, `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 %d %d" role="img" aria-label="QR code that opens the shelf finder">`, size+2*quiet, size+2*quiet)
+	fmt.Fprintf(&out, `<rect width="%d" height="%d" fill="#ffffff"/>`, size+2*quiet, size+2*quiet)
+	writeModules(&out, bitmap, quiet, quiet, size)
+	out.WriteString(`</svg>`)
+	return out.Bytes(), nil
+}
+
+// writeModules draws the dark QR modules into a size×size square at (x, y).
+func writeModules(out *bytes.Buffer, bitmap [][]bool, x, y, size float64) {
+	module := size / float64(len(bitmap))
+	for row, line := range bitmap {
+		for column, filled := range line {
+			if filled {
+				fmt.Fprintf(out, `<rect x="%.3f" y="%.3f" width="%.3f" height="%.3f" fill="#18211b"/>`, x+float64(column)*module, y+float64(row)*module, module+0.02, module+0.02)
+			}
+		}
+	}
+}
+
 func SVG(drive catalog.Drive) ([]byte, error) {
-	code, err := qrcode.New("coldshelf:drive:"+drive.ID, qrcode.Medium)
+	code, err := qrcode.New(payloadPrefix+drive.ID, qrcode.Medium)
 	if err != nil {
 		return nil, fmt.Errorf("create label QR: %w", err)
 	}
@@ -26,7 +71,6 @@ func SVG(drive catalog.Drive) ([]byte, error) {
 		return nil, fmt.Errorf("create label QR: empty bitmap")
 	}
 	const qrX, qrY, qrSize = 748, 92, 360
-	module := float64(qrSize) / float64(len(bitmap))
 
 	var out bytes.Buffer
 	fmt.Fprintf(&out, `<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d" viewBox="0 0 %d %d" role="img" aria-labelledby="title desc">`, canvasWidth, canvasHeight, canvasWidth, canvasHeight)
@@ -52,16 +96,7 @@ func SVG(drive catalog.Drive) ([]byte, error) {
 	fmt.Fprintf(&out, `<text x="88" y="576" font-family="Arial, Helvetica, sans-serif" font-size="27" fill="#5b625c">%s</text>`, html.EscapeString(meta))
 	out.WriteString(`<text x="88" y="642" font-family="Arial, Helvetica, sans-serif" font-size="24" fill="#5b625c">Scan this label to recover the catalog ID. No cloud or account required.</text>`)
 	out.WriteString(`<rect x="724" y="68" width="408" height="408" rx="24" fill="#ffffff" stroke="#18211b" stroke-width="4"/>`)
-	for row, line := range bitmap {
-		for column, filled := range line {
-			if !filled {
-				continue
-			}
-			x := float64(qrX) + float64(column)*module
-			y := float64(qrY) + float64(row)*module
-			fmt.Fprintf(&out, `<rect x="%.3f" y="%.3f" width="%.3f" height="%.3f" fill="#18211b"/>`, x, y, module+0.02, module+0.02)
-		}
-	}
+	writeModules(&out, bitmap, qrX, qrY, qrSize)
 	out.WriteString(`<text x="928" y="535" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="24" font-weight="700" fill="#18211b">KNOW WHAT'S INSIDE</text>`)
 	out.WriteString(`<text x="928" y="570" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="20" fill="#5b625c">even while this drive is unplugged</text>`)
 	out.WriteString(`</svg>`)

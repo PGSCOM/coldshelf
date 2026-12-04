@@ -171,6 +171,12 @@ tr.clickable:hover td { background: rgba(215,255,100,.13); }
 .drive-info-strip span, .drive-info-strip strong { display: block; }
 .drive-info-strip span { color: var(--muted); font-size: 10px; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; }
 .drive-info-strip strong { margin-top: 7px; font-size: 13px; }
+.drive-find { margin: 24px 0 0; padding: 18px; display: flex; align-items: center; gap: 22px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); }
+.drive-find[hidden] { display: none; }
+.drive-find img { flex: none; width: 152px; height: 152px; border-radius: 6px; background: #fff; }
+.drive-find strong { font-size: 15px; }
+.drive-find p { max-width: 52ch; margin: 6px 0 10px; color: var(--ink-2); font-size: 13px; line-height: 1.5; }
+.drive-find a { font-size: 13px; font-weight: 750; }
 .browser-toolbar { margin-bottom: 12px; display: flex; align-items: center; justify-content: space-between; gap: 15px; }
 .breadcrumbs { display: flex; align-items: center; gap: 4px; min-width: 0; }
 .breadcrumbs button { border: 0; padding: 5px 4px; background: transparent; font-size: 12px; font-weight: 700; }
@@ -325,6 +331,7 @@ body.read-only [data-write] { display: none !important; }
   .extension-chart { gap: 7px; overflow-x: auto; }
   .extension-bar { min-width: 34px; }
   .drive-info-strip { grid-template-columns: 1fr; }
+  .drive-find { flex-direction: column; align-items: flex-start; }
   .drive-info-strip > div { border-right: 0; border-bottom: 1px solid var(--line); }
   .drive-info-strip > div:last-child { border-bottom: 0; }
   .form-row { grid-template-columns: 1fr; gap: 0; }

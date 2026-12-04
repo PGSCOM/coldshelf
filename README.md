@@ -27,6 +27,7 @@ ColdShelf is one executable with an embedded local web interface. There is no se
 - **Remember every rescan.** Compare the latest two snapshots to see additions, removals, and changes.
 - **Prove exact duplicates.** Optional full SHA-256 scanning finds byte-for-byte copies across different drives. Quick fingerprints are never presented as proof.
 - **Connect the database to the hardware.** Each drive gets a stable catalog ID and a printable, scannable QR label with its physical location.
+- **Find the drive on the shelf.** Scan the drive's finder QR with your phone and point it at your shelf: [QRRadar](https://github.com/PGSCOM/QRRadar) highlights the matching label. Only the catalog ID leaves the computer.
 - **Import an existing Everything index.** Windows users can ingest an [Everything File List (EFU)](docs/EFU_IMPORT.md) instead of rescanning.
 - **Merge catalogs from another computer.** Import every complete snapshot while preserving stable drive IDs, with a [dry-run and explicit conflict policy](docs/CATALOG_IMPORT.md).
 - **Catch silent corruption.** `coldshelf verify` re-reads a drive against its full SHA-256 reference and reports corrupt, modified, missing and unreadable files, without ever writing to the drive. See [VERIFY.md](docs/VERIFY.md).

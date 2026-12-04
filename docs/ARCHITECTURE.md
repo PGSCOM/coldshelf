@@ -11,7 +11,7 @@ ColdShelf is a Go executable with three boundaries: a read-only filesystem scann
 | `internal/verify` | read-only, resumable verification of a mounted drive against its reference snapshot |
 | `internal/catalog` | schema, migrations, snapshot writer, FTS search, diff/export queries |
 | `internal/importer` | Everything EFU parsing |
-| `internal/label` | deterministic printable SVG and QR payload |
+| `internal/label` | deterministic printable SVG and QR payload; shelf-finder (QRRadar) link and QR |
 | `internal/throttle` | token-bucket read limiter behind `--max-rate` |
 | `internal/server` | loopback HTTP API, cancellable scan and verify jobs, security headers, static delivery |
 | `web/static` | dependency-free HTML, CSS, and JavaScript interface |

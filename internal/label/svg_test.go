@@ -30,3 +30,17 @@ func TestSVGIsValidAndEscaped(t *testing.T) {
 		t.Fatalf("label did not escape content")
 	}
 }
+
+func TestFindURLAndSVG(t *testing.T) {
+	t.Parallel()
+	if got, want := label.FindURL("drv_1&x"), "https://pgscom.github.io/QRRadar/?qr=coldshelf%3Adrive%3Adrv_1%26x"; got != want {
+		t.Fatalf("FindURL = %q, want %q", got, want)
+	}
+	value, err := label.FindSVG("drv_123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := xml.Unmarshal(value, new(struct{})); err != nil || !strings.Contains(string(value), "<rect") {
+		t.Fatalf("finder SVG invalid: %v", err)
+	}
+}

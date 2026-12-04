@@ -23,6 +23,8 @@ The server refuses non-loopback listen addresses. It rejects non-loopback Host h
 
 These controls reduce DNS-rebinding and malicious-web-page attacks, but they do not defend against another process already running as the same OS user. A same-user process can read the database directly.
 
+The "Find on shelf" QR and link point to QRRadar on GitHub Pages (`pgscom.github.io`). Only when the user scans or opens it does the device send the drive's catalog ID, never its name, to GitHub, and to jsDelivr if the browser lacks a native `BarcodeDetector`. The server itself makes no request to either.
+
 ### LAN mode (opt-in)
 
 `coldshelf serve --lan` is the only way to listen on a non-loopback address; without it the server refuses one before opening the catalog. LAN mode requires TLS (a provided certificate or one generated in memory, whose SHA-256 fingerprint is printed) and a token file of at least 32 random bytes that must be private to its owner on Unix. Requests that do not come from loopback with a loopback Host header must present the token as a bearer header or hold a session cookie obtained by posting it on the login page (`HttpOnly`, `Secure`, `SameSite=Strict`, `__Host-` prefix, HMAC-signed, 12-hour expiry, revoked on logout). Tokens are compared in constant time and failed attempts back off per IP address. Host and Origin must name loopback or an explicitly allowed host. LAN clients are read-only unless `--lan-allow-writes`: every method other than GET, HEAD and OPTIONS returns 403. Loopback requests are unchanged.
