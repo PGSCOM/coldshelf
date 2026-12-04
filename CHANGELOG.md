@@ -4,6 +4,8 @@ All notable changes are documented here. ColdShelf follows semantic versioning a
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-04
+
 ### Added
 
 - **Spanish interface.** The web UI, the LAN login page and the printable QR
@@ -202,7 +204,8 @@ All notable changes are documented here. ColdShelf follows semantic versioning a
 - Loopback enforcement, Host/Origin validation, CSP, and documented threat model.
 - Windows, macOS, and Linux CI; CodeQL; deterministic archives; checksums; and release SBOM.
 
-[Unreleased]: https://github.com/CAOShurong/coldshelf/compare/v0.1.7...HEAD
+[Unreleased]: https://github.com/PGSCOM/coldshelf/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/PGSCOM/coldshelf/releases/tag/v0.2.0
 [0.1.7]: https://github.com/CAOShurong/coldshelf/compare/v0.1.6...v0.1.7
 [0.1.6]: https://github.com/CAOShurong/coldshelf/compare/v0.1.5...v0.1.6
 [0.1.5]: https://github.com/CAOShurong/coldshelf/compare/v0.1.4...v0.1.5
