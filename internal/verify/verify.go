@@ -132,6 +132,9 @@ func (s *Session) Verify(ctx context.Context) (catalog.VerifyRun, error) {
 		// ponytail: best effort; a busy catalog skips it and the next
 		// successful scan or verify records the identities.
 		_ = s.v.catalog.RecordIdentities(context.Background(), s.v.driveID, s.v.identities)
+		if space, err := device.Capacity(s.v.options.Mount); err == nil {
+			_ = s.v.catalog.RecordCapacity(context.Background(), s.v.driveID, space)
+		}
 	}
 	return run, err
 }

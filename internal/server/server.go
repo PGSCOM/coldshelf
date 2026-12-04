@@ -48,6 +48,7 @@ func New(c *catalog.Catalog, version string) (*Server, error) {
 	mux.HandleFunc("GET /api/health", s.health)
 	mux.HandleFunc("GET /api/stats", s.stats)
 	mux.HandleFunc("GET /api/drives", s.drives)
+	mux.HandleFunc("GET /api/capacity", s.capacity)
 	mux.HandleFunc("PATCH /api/drives/{id}", s.updateDrive)
 	mux.HandleFunc("GET /api/drives/{id}/entries", s.entries)
 	mux.HandleFunc("GET /api/drives/{id}/snapshots", s.snapshots)
@@ -285,6 +286,12 @@ func (s *Server) driveFind(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 	value, err := s.catalog.Search(r.Context(), r.URL.Query().Get("q"), r.URL.Query().Get("drive"), queryInt(r, "limit", 100))
+	respond(w, value, err)
+}
+
+// capacity lists each drive's volume size as last read on its mount.
+func (s *Server) capacity(w http.ResponseWriter, r *http.Request) {
+	value, err := s.catalog.DriveCapacities(r.Context())
 	respond(w, value, err)
 }
 

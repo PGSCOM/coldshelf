@@ -248,6 +248,15 @@ func identifyWarning(stderr io.Writer) func(string) ([]device.Identity, error) {
 	}
 }
 
+// recordMountCapacity stores the size of the scanned volume. ponytail: best
+// effort and silent; the size only feeds the fill gauge, and the next scan
+// or verify reads it again.
+func recordMountCapacity(c *catalog.Catalog, driveID, mount string) {
+	if space, err := device.Capacity(mount); err == nil {
+		_ = c.RecordCapacity(context.Background(), driveID, space)
+	}
+}
+
 func recordMountIdentity(c *catalog.Catalog, driveID string, ids []device.Identity, stderr io.Writer) {
 	if err := c.RecordIdentities(context.Background(), driveID, ids); err != nil {
 		fmt.Fprintf(stderr, "Warning: the scan is complete, but its physical identity was not recorded: %v\n", err)
