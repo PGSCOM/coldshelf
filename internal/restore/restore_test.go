@@ -296,7 +296,9 @@ func TestRestoreRefusesCorruptAndReportsMissingSources(t *testing.T) {
 	if err := os.WriteFile(corrupt, data, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chtimes(corrupt, mtime, mtime); err != nil {
+	// Same second as the scan with a sub-second part, as on ext4 or NTFS:
+	// the catalog keeps whole seconds, so this is not a modification.
+	if err := os.Chtimes(corrupt, mtime, mtime.Add(250*time.Millisecond)); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Remove(filepath.Join(f.root, "z", "1.bin")); err != nil {
@@ -322,6 +324,9 @@ func TestRestoreRefusesCorruptAndReportsMissingSources(t *testing.T) {
 	if bad.Outcome != "corrupt_source" || bad.ActualHash == bad.ExpectedHash || len(bad.Copies) != 1 ||
 		bad.Copies[0].DriveName != "Backup" || bad.Copies[0].Path != "copy-of-c.txt" || !bad.Copies[0].Verified {
 		t.Fatalf("corrupt item = %#v", bad)
+	}
+	if strings.Contains(bad.Message, "modified") {
+		t.Fatalf("bit rot reported as an edit: %q", bad.Message)
 	}
 	if gone := items["z/1.bin"]; gone.Outcome != "missing" || len(gone.Copies) != 0 {
 		t.Fatalf("missing item = %#v", gone)
